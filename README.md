@@ -57,7 +57,7 @@ Ask your agent inside Herdr:
 - **Space-independent sidebar widget** (`Spaces` → `Agents` → `Macmon`) with resizable top divider and responsive width tracking (`on_size_change`)
 - **Toggle shortcut (`Cmd+Shift+M`)** & automatic polling pause when hidden or window invisible
 - **Saved polling preferences** (`2s` → `5s` → `⏸` persisted via `localStorage`)
-- **Detail floating window (`↗`)** with instant snapshot/sparkline handoff, CPU E/P tiers, GPU, Swap/Memory pressure, Display power, Disk R/W, Net In/Out, Fans, and Battery
+- **Detail floating window (`↗`)** with instant snapshot/sparkline handoff, CPU E/P tiers, GPU, Swap/Memory pressure, Display power, Disk R/W, Net In/Out, Fans, Battery, and a live **Top Processes** table (`CPU` / `MEM` sort)
 - **Click-to-copy install prompt** when `macmon` is not installed
 
 ## Credits & License

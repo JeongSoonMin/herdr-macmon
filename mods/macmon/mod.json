@@ -1,5 +1,9 @@
 {
   "place": "none",
+  "overlay": {
+    "width": 440,
+    "height": 640
+  },
   "palette": [
     {
       "title": "Toggle Macmon sidebar",

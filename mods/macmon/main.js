@@ -43,6 +43,45 @@ function formatTemp(c) {
   return `${Math.round(c)}°`;
 }
 
+function formatRss(kb) {
+  if (typeof kb !== "number" || !Number.isFinite(kb) || kb < 0) return "–";
+  if (kb >= 1048576) return `${(kb / 1048576).toFixed(1)}G`;
+  if (kb >= 1024) return `${Math.round(kb / 1024)}M`;
+  return `${Math.round(kb)}K`;
+}
+
+function parseProcesses(stdout, limit = 10) {
+  if (!stdout) return [];
+  const list = [];
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const m = /^\s*(\d+)\s+([\d.]+)\s+(\d+)\s+(.+)$/.exec(rawLine);
+    if (!m) continue;
+    const name = m[4].trim();
+    if (!name || name === "ps") continue;
+    list.push({
+      pid: Number(m[1]),
+      cpu: Number(m[2]),
+      rssKb: Number(m[3]),
+      name,
+    });
+    if (list.length >= limit) break;
+  }
+  return list;
+}
+
+function procCpuTone(t, cpu) {
+  if (cpu >= 80) return t.ansi1 ?? t.blocked ?? t.foreground;
+  if (cpu >= 30) return t.ansi3 ?? t.done ?? t.foreground;
+  if (cpu >= 5) return t.ansi4 ?? t.foreground;
+  return t.muted ?? t.dim;
+}
+
+function procMemTone(t, rssKb) {
+  if (rssKb >= 4 * 1048576) return t.ansi1 ?? t.blocked ?? t.foreground;
+  if (rssKb >= 2 * 1048576) return t.ansi3 ?? t.done ?? t.foreground;
+  return t.muted ?? t.dim;
+}
+
 function parseLastJsonLine(stdout) {
   if (!stdout) return null;
   const lines = stdout.trim().split(/\r?\n/);
@@ -119,7 +158,10 @@ export default class Macmon extends View {
     this.copiedUntil = 0;
     this.bin = "macmon";
     this.measuredWidth = null;
-    this.detailWidth = 400;
+    this.detailWidth = 440;
+    this.processes = [];
+    this.procSort = "cpu";
+    this.procBusy = false;
 
     const p = props();
     const isDetail = Boolean(p?.detail || p?.overlay);
@@ -159,8 +201,29 @@ export default class Macmon extends View {
 
     if (!this.sample && !this.paused) {
       this.fetchSample(cx, true);
+    } else if (isDetail && !this.paused) {
+      this.fetchProcesses(cx);
     }
     cx.timer.every(1000, (cx) => this.tick(cx));
+  }
+
+  fetchProcesses(cx) {
+    if (this.procBusy) return;
+    this.procBusy = true;
+    const sortFlag = this.procSort === "mem" ? "-m" : "-r";
+    cx.spawn(async (cx) => {
+      try {
+        const res = await exec("ps", ["-Aco", "pid=,%cpu=,rss=,comm=", sortFlag], { timeout: 3000 });
+        if (res.code === 0) {
+          this.processes = parseProcesses(res.stdout, 10);
+        }
+      } catch {
+        // Keep previous process list if ps transiently fails.
+      } finally {
+        this.procBusy = false;
+        cx.notify();
+      }
+    });
   }
 
   isDetail() {
@@ -187,11 +250,17 @@ export default class Macmon extends View {
   fetchSample(cx, fastInit) {
     if (this.busy) return;
     this.busy = true;
+    const includeProcs = this.isDetail();
+    const sortFlag = this.procSort === "mem" ? "-m" : "-r";
     cx.spawn(async (cx) => {
       const needSoc = !this.soc;
       const intervalArg = fastInit ? "500" : "1000";
       const args = ["pipe", "-s", "1", "-i", intervalArg];
       if (needSoc) args.push("--soc-info");
+
+      const psPromise = includeProcs
+        ? exec("ps", ["-Aco", "pid=,%cpu=,rss=,comm=", sortFlag], { timeout: 3000 }).catch(() => null)
+        : null;
 
       let res;
       try {
@@ -203,6 +272,13 @@ export default class Macmon extends View {
             this.bin = FALLBACK_BIN;
           } else {
             throw err;
+          }
+        }
+
+        if (psPromise) {
+          const psRes = await psPromise;
+          if (psRes && psRes.code === 0) {
+            this.processes = parseProcesses(psRes.stdout, 10);
           }
         }
 
@@ -277,8 +353,8 @@ export default class Macmon extends View {
       mod: "macmon",
       kind: "window",
       key: "macmon-detail",
-      width: 400,
-      height: 465,
+      width: 440,
+      height: 640,
       props: {
         detail: true,
         snapshot: {
@@ -644,12 +720,119 @@ export default class Macmon extends View {
     return v_flex()
       .flex_1()
       .min_w(0)
-      .p(8)
+      .px(8)
+      .py(6)
       .rounded(7)
       .bg(t.surface ?? t.hover)
       .gap(2)
       .child(div().text_size(10.5).text_color(t.dim).child(label))
       .child(div().text_size(12.5).font_semibold().text_color(color ?? t.foreground).truncate().child(value));
+  }
+
+  sortButton(t, mode, label) {
+    const active = this.procSort === mode;
+    return h_flex()
+      .id(`macmon-sort-${mode}`)
+      .h(18)
+      .px(6)
+      .items_center()
+      .justify_center()
+      .rounded(4)
+      .text_size(10.5)
+      .font_medium()
+      .when(active, (el) => el.bg(t.selected))
+      .text_color(active ? t.foreground : t.dim)
+      .hover((s) => s.bg(active ? t.selected : t.hover).text_color(t.foreground))
+      .cursor_pointer()
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => {
+        if (this.procSort === mode) return;
+        this.procSort = mode;
+        this.fetchProcesses(cx);
+        cx.notify();
+      })
+      .child(label);
+  }
+
+  renderProcesses(t) {
+    const headerRow = h_flex()
+      .px(6)
+      .pb(2)
+      .gap(8)
+      .items_center()
+      .text_size(10.5)
+      .text_color(t.dim)
+      .child(div().w(44).flex_none().child("PID"))
+      .child(div().flex_1().min_w(0).child("PROCESS"))
+      .child(h_flex().w(48).flex_none().justify_end().child("CPU"))
+      .child(h_flex().w(52).flex_none().justify_end().child("MEM"));
+
+    const rows = this.processes.length
+      ? this.processes.map((p, idx) =>
+          h_flex()
+            .id(`macmon-proc-${idx}-${p.pid}`)
+            .px(6)
+            .py(1.5)
+            .gap(8)
+            .items_center()
+            .rounded(5)
+            .hover((s) => s.bg(t.hover))
+            .text_size(11.5)
+            .child(div().w(44).flex_none().text_color(t.dim).child(String(p.pid)))
+            .child(
+              div()
+                .flex_1()
+                .min_w(0)
+                .truncate()
+                .text_color(t.foreground)
+                .tooltip(`${p.name} (PID ${p.pid})`)
+                .child(p.name)
+            )
+            .child(
+              h_flex()
+                .w(48)
+                .flex_none()
+                .justify_end()
+                .font_medium()
+                .text_color(procCpuTone(t, p.cpu))
+                .child(`${p.cpu.toFixed(1)}%`)
+            )
+            .child(
+              h_flex()
+                .w(52)
+                .flex_none()
+                .justify_end()
+                .text_color(procMemTone(t, p.rssKb))
+                .child(formatRss(p.rssKb))
+            )
+        )
+      : [div().px(6).py(4).text_size(11.5).text_color(t.dim).child("Loading processes…")];
+
+    return v_flex()
+      .pt(2)
+      .gap(4)
+      .child(
+        h_flex()
+          .items_center()
+          .justify_between()
+          .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Processes"))
+          .child(
+            h_flex()
+              .gap(4)
+              .items_center()
+              .child(this.sortButton(t, "cpu", "CPU"))
+              .child(this.sortButton(t, "mem", "MEM"))
+          )
+      )
+      .child(
+        v_flex()
+          .rounded(7)
+          .bg(t.surface ?? t.hover)
+          .p(5)
+          .gap(1)
+          .child(headerRow)
+          .children(rows)
+      );
   }
 
   renderDetail(t, m, overlayId) {
@@ -751,6 +934,7 @@ export default class Macmon extends View {
           .child(this.detailChip(t, "Disk R / W", diskText, t.muted))
           .child(this.detailChip(t, "Net In / Out", netText, t.muted))
           .child(this.detailChip(t, "Fans", fansText, t.muted)),
+        this.renderProcesses(t),
       ];
     } else if (this.error) {
       body = [div().text_size(12).text_color(t.ansi1 ?? t.blocked).child(this.error)];
@@ -776,8 +960,8 @@ export default class Macmon extends View {
           .id("macmon-detail-body")
           .flex_1()
           .min_h(0)
-          .p(14)
-          .gap(8)
+          .p(12)
+          .gap(5)
           .overflow_y_scrollbar()
           .mode("hover")
           .children(body)
