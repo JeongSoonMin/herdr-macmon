@@ -160,7 +160,7 @@ export default class Macmon extends View {
     this.measuredWidth = null;
     this.detailWidth = 440;
     this.processes = [];
-    this.procSort = "cpu";
+    this.procSort = "mem";
     this.procBusy = false;
 
     const p = props();
