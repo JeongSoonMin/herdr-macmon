@@ -7,18 +7,19 @@ A space-independent Apple Silicon telemetry panel that lives in Herdr's sidebar 
 ## What you see
 
 - **Sidebar panel (`196px` tall, `min: 84`, `max: 360`):**
-  - **Header (`30px`):** `Macmon` title + live system wattage badge (`5.0W`, or `missing` / `paused` / `n/a`), with a shortcut tooltip when `layout.toggle:macmon` is bound, and two right-aligned controls: polling interval button (`2s` / `5s` / `⏸`) and pop-out button (`↗`).
-  - **Metric rows (`CPU`, `GPU`, `RAM`):** Label (`28px`), 16-bar mini vertical sparkline (`2px` bars up to `11px` tall), right-aligned percentage (plus `used/total` GiB for RAM), and a `4px` rounded progress bar using theme `ansi4`, `ansi5`, and `ansi2` (shifting to `ansi3` at `>= 75%` and `ansi1` at `>= 90%`).
+  - **Header (`30px`):** `Macmon` title + live system wattage badge (`7.9W`, or `missing` / `paused` / `n/a`), with a shortcut tooltip when `layout.toggle:macmon` is bound, and two right-aligned controls: polling interval button (`2s` / `5s` / `⏸`) and pop-out button (`↗`).
+  - **Metric rows (`CPU`, `GPU`, `RAM`):** Label (`28px`), 16-bar mini vertical sparkline (`2px` bars up to `11px` tall), right-aligned percentage (plus `used/total` GiB for RAM), and a `4px` rounded progress bar sized dynamically to the measured panel width using theme `ansi4`, `ansi5`, and `ansi2` (shifting to `ansi3` at `>= 75%` and `ansi1` at `>= 90%`).
   - **Bottom summary row:** `SoC <W> · Sys <W>` on the left, and `<CPU°> / <GPU°>` average temperatures on the right (warming to `ansi3` at `>= 75°C` and `ansi1` at `>= 90°C`).
-- **Collapsed rail (`sidebar` width `< 160px`):** Centered vertical stack (`C 20%`, `G 11%`, `M 44%`, `5.0W`) with full stats in the hover tooltip; clicking opens the detail window.
-- **Floating detail window (`380×390px`):** Displays SoC chip name & memory size in the draggable title bar, 24-sample sparklines, E/P CPU tier frequencies and active ratios, GPU core count and frequency, RAM + swap + memory pressure, and 6 summary chips (`SoC Power`, `System Power`, `CPU / GPU Temp`, `CPU / ANE`, `Fans`, `Battery`).
-- **Missing binary state:** Shows `macmon not installed`, a click-to-copy `brew install macmon` pill, and a `Retry` button.
+- **Collapsed rail (`< 160px` wide):** Centered vertical stack (`C 8%`, `G 6%`, `M 41%`, `7.9W`) with full stats in the hover tooltip; clicking opens the detail window.
+- **Floating detail window (`400×465px`):** Displays SoC chip name & memory size in the draggable title bar, 24-sample sparklines, E/P CPU tier frequencies and active ratios, GPU core count and frequency, RAM + swap + memory pressure, and 9 summary chips across 3 rows (`SoC Power`, `System Power`, `CPU / GPU Temp`; `CPU / ANE`, `Display`, `Battery`; `Disk R / W`, `Net In / Out`, `Fans`).
+- **Missing binary state:** Shows `macmon not installed`, a click-to-copy `brew install macmon` pill (which resets its `"Copied"` label automatically after ~1.8s), and a `Retry` button.
 
 ## How it behaves
 
-- **Polling & auto-pause:** Runs `macmon pipe -s 1` (`-i 500` on initial sample, then `-i 1000`) every `2s` (or `5s` when toggled). Automatically stops polling when paused (`⏸`), when the Herdr window is hidden (`window().visible === false`), when the `macmon` or `sidebar` node is hidden in the active layout, or when `macmon` is missing / running on non-macOS. Resumes immediately on becoming visible again.
+- **Polling, persistence & auto-pause:** Runs `macmon pipe -s 1` (`-i 500` on initial sample, then `-i 1000`) every `2s` (or `5s` when toggled). Persists the sidebar polling interval and paused state in `localStorage` (`macmon.intervalMs`, `macmon.paused`). Automatically stops polling when paused (`⏸`), when the Herdr window is hidden (`window().visible === false`), when the `macmon` or `sidebar` node is hidden in the active layout, or when `macmon` is missing / running on non-macOS. Resumes immediately on becoming visible again.
+- **Responsive sizing:** Uses `on_size_change` divided by `settings().zoom` on both the sidebar/rail container and detail window so progress bars adapt cleanly to any layout width, sidebar resize, or zoom level.
 - **Toggling:** Pressing `Cmd+Shift+M` (from `keys.json`) or running `Toggle Macmon sidebar` in the command palette (`Cmd+Shift+P`) toggles the `macmon` block via `layout.toggle:macmon`.
-- **Pop-out window:** Clicking `↗` or running `Open Macmon detail window` opens the floating `macmon-detail` window via `openOverlay`.
+- **Pop-out window with instant handoff:** Clicking `↗` passes the sidebar's current sample, SoC info, sparkline history, and polling preferences (`props.snapshot`) to the `macmon-detail` window so it renders populated metrics immediately on open. Running `Open Macmon detail window` from the palette opens it cleanly as an overlay as well.
 
 ## Built from
 
@@ -32,11 +33,12 @@ A space-independent Apple Silicon telemetry panel that lives in Herdr's sidebar 
 
 - Requires Apple Silicon macOS and the `macmon` CLI (`brew install macmon`). On non-macOS platforms, the panel displays `macmon requires Apple Silicon macOS` and does not spawn processes.
 - Never edit the shipped `layouts/main.json` directly (Herdr overwrites shipped layouts on start); always clone `main` first before adding the `macmon` block.
-- `checking()` is guarded in `init()` so `herdr-app check` does not spawn `macmon` or start timers.
+- `checking()` is guarded in `init()` so `herdr-app check` does not spawn `macmon`, write `localStorage`, or start timers.
 
 ## Done when
 
 - `herdr-app check ~/.config/herdr-app/mods/macmon` exits `0`.
 - `herdr-app status` reports no errors and `layout.error` / `keys.error` do not exist.
 - Switching Spaces keeps the `Macmon` panel visible at the bottom of the sidebar with live CPU, GPU, RAM, wattage, and temperature updates.
+- Clicking `↗` opens the detail window pre-populated with sparklines, SoC/Display/Battery power, Disk R/W, Net In/Out, and Fans.
 - Pressing `Cmd+Shift+M` (or running `herdr-app do layout.toggle '{"id":"macmon"}'`) hides and restores the `Macmon` sidebar block cleanly.

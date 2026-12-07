@@ -27,7 +27,15 @@ function formatGiB(bytes) {
 
 function formatWatts(w) {
   if (typeof w !== "number" || !Number.isFinite(w)) return "–";
-  return w >= 10 ? `${w.toFixed(1)}W` : `${w.toFixed(1)}W`;
+  return `${w.toFixed(1)}W`;
+}
+
+function formatRate(bytesPerSec) {
+  if (typeof bytesPerSec !== "number" || !Number.isFinite(bytesPerSec) || bytesPerSec < 0) return "–";
+  if (bytesPerSec >= 1024 ** 3) return `${(bytesPerSec / (1024 ** 3)).toFixed(1)}G/s`;
+  if (bytesPerSec >= 1024 ** 2) return `${(bytesPerSec / (1024 ** 2)).toFixed(1)}M/s`;
+  if (bytesPerSec >= 1024) return `${(bytesPerSec / 1024).toFixed(0)}K/s`;
+  return `${Math.round(bytesPerSec)}B/s`;
 }
 
 function formatTemp(c) {
@@ -110,7 +118,36 @@ export default class Macmon extends View {
     this.unsupported = false;
     this.copiedUntil = 0;
     this.bin = "macmon";
-    this.panelWidth = DEFAULT_SIDEBAR_WIDTH;
+    this.measuredWidth = null;
+    this.detailWidth = 400;
+
+    const p = props();
+    const isDetail = Boolean(p?.detail || p?.overlay);
+    if (!checking() && !isDetail) {
+      try {
+        const savedInterval = Number(localStorage.getItem("macmon.intervalMs"));
+        if (savedInterval === 2000 || savedInterval === 5000) this.intervalMs = savedInterval;
+        if (localStorage.getItem("macmon.paused") === "true") this.paused = true;
+      } catch {}
+    }
+
+    if (p?.snapshot) {
+      const snap = p.snapshot;
+      if (snap.sample) {
+        this.sample = snap.sample;
+        this.lastFetchAt = Date.now();
+      }
+      if (snap.soc) this.soc = snap.soc;
+      if (snap.history) {
+        this.history = {
+          cpu: Array.isArray(snap.history.cpu) ? snap.history.cpu.slice() : [],
+          gpu: Array.isArray(snap.history.gpu) ? snap.history.gpu.slice() : [],
+          ram: Array.isArray(snap.history.ram) ? snap.history.ram.slice() : [],
+        };
+      }
+      if (snap.intervalMs === 2000 || snap.intervalMs === 5000) this.intervalMs = snap.intervalMs;
+      if (typeof snap.paused === "boolean") this.paused = snap.paused;
+    }
 
     if (checking()) return;
 
@@ -120,7 +157,9 @@ export default class Macmon extends View {
       return;
     }
 
-    this.fetchSample(cx, true);
+    if (!this.sample && !this.paused) {
+      this.fetchSample(cx, true);
+    }
     cx.timer.every(1000, (cx) => this.tick(cx));
   }
 
@@ -219,6 +258,12 @@ export default class Macmon extends View {
       this.lastFetchAt = 0;
       this.fetchSample(cx, false);
     }
+    if (!checking() && !this.isDetail()) {
+      try {
+        localStorage.setItem("macmon.intervalMs", String(this.intervalMs));
+        localStorage.setItem("macmon.paused", String(this.paused));
+      } catch {}
+    }
     cx.notify();
   }
 
@@ -232,9 +277,22 @@ export default class Macmon extends View {
       mod: "macmon",
       kind: "window",
       key: "macmon-detail",
-      width: 380,
-      height: 390,
-      props: { detail: true },
+      width: 400,
+      height: 465,
+      props: {
+        detail: true,
+        snapshot: {
+          sample: this.sample,
+          soc: this.soc,
+          history: {
+            cpu: this.history.cpu.slice(),
+            gpu: this.history.gpu.slice(),
+            ram: this.history.ram.slice(),
+          },
+          intervalMs: this.intervalMs,
+          paused: this.paused,
+        },
+      },
     });
   }
 
@@ -357,6 +415,14 @@ export default class Macmon extends View {
       .gap(3)
       .cursor_pointer()
       .tooltip(tip)
+      .on_size_change((size, cx) => {
+        const zoom = settings().zoom || 1;
+        const w = Math.round(size.width / zoom);
+        if (w > 0 && Math.abs(w - (this.measuredWidth ?? 0)) >= 2) {
+          this.measuredWidth = w;
+          cx.notify();
+        }
+      })
       .on_click(() => this.openDetail())
       .hover((s) => s.bg(t.hover))
       .child(div().text_size(10).font_semibold().text_color(m ? pctTone(t, m.cpuPct, t.ansi4) : t.dim).child(`C ${cpuStr}`))
@@ -389,8 +455,13 @@ export default class Macmon extends View {
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .on_click((_e, cx) => {
             cx.write_to_clipboard("brew install macmon");
-            this.copiedUntil = Date.now() + 1800;
+            const until = Date.now() + 1800;
+            this.copiedUntil = until;
             cx.notify();
+            cx.spawn(async (cx) => {
+              await cx.sleep(1850);
+              if (this.copiedUntil === until) cx.notify();
+            });
           })
           .child(
             div()
@@ -549,8 +620,8 @@ export default class Macmon extends View {
       .on_size_change((size, cx) => {
         const zoom = settings().zoom || 1;
         const w = Math.round(size.width / zoom);
-        if (Math.abs(w - this.panelWidth) >= 2) {
-          this.panelWidth = w;
+        if (w > 0 && Math.abs(w - (this.measuredWidth ?? 0)) >= 2) {
+          this.measuredWidth = w;
           cx.notify();
         }
       })
@@ -623,7 +694,7 @@ export default class Macmon extends View {
       body = [this.renderMissing(t)];
     } else if (m) {
       const s = m.s;
-      const trackPx = 348;
+      const trackPx = clamp(160, 640, this.detailWidth - 28);
       const tiers = s.cpu_tiers ?? [];
       const tierText = tiers.length
         ? tiers
@@ -645,6 +716,8 @@ export default class Macmon extends View {
       const batteryText = typeof s.battery_percent === "number"
         ? `${s.battery_percent}%${s.battery_charging ? " ⚡" : s.battery_plugged ? " (AC)" : ""}`
         : "–";
+      const diskText = `${formatRate(s.disk_read)} / ${formatRate(s.disk_write)}`;
+      const netText = `${formatRate(s.net_in)} / ${formatRate(s.net_out)}`;
 
       body = [
         this.metricRow(t, "CPU", m.cpuPct, `${Math.round(m.cpuPct)}%`, this.history.cpu, t.ansi4, trackPx, MAX_HISTORY_DETAIL),
@@ -671,8 +744,13 @@ export default class Macmon extends View {
         h_flex()
           .gap(8)
           .child(this.detailChip(t, "CPU / ANE", `${formatWatts(s.cpu_power)} / ${formatWatts(s.ane_power)}`, t.muted))
-          .child(this.detailChip(t, "Fans", fansText, t.muted))
+          .child(this.detailChip(t, "Display", formatWatts(s.display_power), t.muted))
           .child(this.detailChip(t, "Battery", batteryText, t.muted)),
+        h_flex()
+          .gap(8)
+          .child(this.detailChip(t, "Disk R / W", diskText, t.muted))
+          .child(this.detailChip(t, "Net In / Out", netText, t.muted))
+          .child(this.detailChip(t, "Fans", fansText, t.muted)),
       ];
     } else if (this.error) {
       body = [div().text_size(12).text_color(t.ansi1 ?? t.blocked).child(this.error)];
@@ -684,6 +762,14 @@ export default class Macmon extends View {
       .id("macmon-detail-root")
       .size_full()
       .bg(t.popover ?? t.chrome ?? t.surface)
+      .on_size_change((size, cx) => {
+        const zoom = settings().zoom || 1;
+        const w = Math.round(size.width / zoom);
+        if (w > 0 && Math.abs(w - this.detailWidth) >= 2) {
+          this.detailWidth = w;
+          cx.notify();
+        }
+      })
       .child(topBar)
       .child(
         v_flex()
@@ -714,7 +800,7 @@ export default class Macmon extends View {
 
     const sidebarNode = findNode(layout(), SIDEBAR_ID);
     const layoutWidth = sidebarNode?.size?.px;
-    const width = typeof layoutWidth === "number" ? layoutWidth : this.panelWidth;
+    const width = this.measuredWidth ?? (typeof layoutWidth === "number" ? layoutWidth : DEFAULT_SIDEBAR_WIDTH);
     if (width < EXPANDED_THRESHOLD) {
       return this.renderRail(t, m);
     }

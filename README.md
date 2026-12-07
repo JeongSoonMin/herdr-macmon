@@ -2,7 +2,7 @@
 
 Apple Silicon system monitor sidebar mod for [Herdr](https://herdr.dev), powered by [`macmon`](https://github.com/vladkens/macmon) (MIT License).
 
-Displays live **CPU, GPU, RAM** (with mini sparklines and progress bars), **SoC / System power (W)**, and **CPU / GPU temperatures** at the bottom of the Herdr sidebar regardless of which Space is active, plus a floating detail window (`↗`) and collapsed rail mode support.
+Displays live **CPU, GPU, RAM** (with mini sparklines and progress bars), **SoC / System power (W)**, and **CPU / GPU temperatures** at the bottom of the Herdr sidebar regardless of which Space is active, plus a floating detail window (`↗`) with Disk/Net I/O, Display power, Fans, and Battery info.
 
 ![Macmon](preview.png)
 
@@ -54,10 +54,11 @@ Ask your agent inside Herdr:
 
 ## Features
 
-- **Space-independent sidebar widget** (`Spaces` → `Agents` → `Macmon`) with resizable top divider
-- **Toggle shortcut (`Cmd+Shift+M`)** & automatic polling pause when hidden
+- **Space-independent sidebar widget** (`Spaces` → `Agents` → `Macmon`) with resizable top divider and responsive width tracking (`on_size_change`)
+- **Toggle shortcut (`Cmd+Shift+M`)** & automatic polling pause when hidden or window invisible
+- **Saved polling preferences** (`2s` → `5s` → `⏸` persisted via `localStorage`)
+- **Detail floating window (`↗`)** with instant snapshot/sparkline handoff, CPU E/P tiers, GPU, Swap/Memory pressure, Display power, Disk R/W, Net In/Out, Fans, and Battery
 - **Click-to-copy install prompt** when `macmon` is not installed
-- **Polling interval toggle** (`2s` → `5s` → `⏸`) & **Detail floating window** (`↗` or palette `Open Macmon detail window`)
 
 ## Credits & License
 
