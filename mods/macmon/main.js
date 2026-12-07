@@ -1,0 +1,723 @@
+import { View, div } from "gpui-kit";
+import { h_flex, v_flex } from "gpui-base";
+import { checking, closeOverlay, exec, keys, layout, openOverlay, props, settings, theme, window } from "herdr";
+
+const MAX_HISTORY_SIDEBAR = 16;
+const MAX_HISTORY_DETAIL = 24;
+const SIDEBAR_ID = "sidebar";
+const DEFAULT_SIDEBAR_WIDTH = 268;
+const EXPANDED_THRESHOLD = 160;
+const FALLBACK_BIN = "/opt/homebrew/bin/macmon";
+
+const clamp = (min, max, value) => Math.min(max, Math.max(min, value));
+
+function findNode(node, id) {
+  if (node?.id === id) return node;
+  for (const child of node?.children ?? []) {
+    const found = findNode(child, id);
+    if (found) return found;
+  }
+  return null;
+}
+
+function formatGiB(bytes) {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes)) return "–";
+  return `${(bytes / (1024 ** 3)).toFixed(1)}G`;
+}
+
+function formatWatts(w) {
+  if (typeof w !== "number" || !Number.isFinite(w)) return "–";
+  return w >= 10 ? `${w.toFixed(1)}W` : `${w.toFixed(1)}W`;
+}
+
+function formatTemp(c) {
+  if (typeof c !== "number" || !Number.isFinite(c)) return "–";
+  return `${Math.round(c)}°`;
+}
+
+function parseLastJsonLine(stdout) {
+  if (!stdout) return null;
+  const lines = stdout.trim().split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    try {
+      return JSON.parse(line);
+    } catch {
+      // Keep scanning upward in case a trailing partial line exists.
+    }
+  }
+  return null;
+}
+
+function pctTone(t, pct, baseColor) {
+  if (pct >= 90) return t.ansi1 ?? t.blocked ?? baseColor;
+  if (pct >= 75) return t.ansi3 ?? t.done ?? baseColor;
+  return baseColor;
+}
+
+function tempTone(t, tempC) {
+  if (typeof tempC !== "number" || !Number.isFinite(tempC)) return t.dim;
+  if (tempC >= 90) return t.ansi1 ?? t.blocked ?? t.dim;
+  if (tempC >= 75) return t.ansi3 ?? t.done ?? t.dim;
+  return t.muted ?? t.dim;
+}
+
+function pushHistory(list, value, limit) {
+  const next = list.length >= limit ? list.slice(list.length - limit + 1) : list.slice();
+  next.push(clamp(0, 100, value));
+  return next;
+}
+
+function isMissingBinaryError(err) {
+  const msg = String(err?.message ?? err ?? "");
+  return /enoent|no such file|not found|cannot start|command not found|exit 127/i.test(msg);
+}
+
+function formatShortcutHint(raw, mac) {
+  if (!raw) return "";
+  const stroke = String(raw).trim().split(/\s+/)[0];
+  if (!stroke) return "";
+  const parts = stroke.split("-");
+  const mods = [];
+  let key = "";
+  const map = mac
+    ? { ctrl: "⌃", alt: "⌥", shift: "⇧", cmd: "⌘", super: "⌘", win: "⌘" }
+    : { ctrl: "Ctrl+", alt: "Alt+", shift: "Shift+", cmd: "Cmd+", super: "Super+", win: "Win+" };
+  for (let i = 0; i < parts.length; i++) {
+    const low = parts[i].toLowerCase();
+    if (i < parts.length - 1 && map[low]) {
+      mods.push(map[low]);
+    } else {
+      key = parts[i].toUpperCase();
+    }
+  }
+  return `${mods.join("")}${key}`;
+}
+
+export default class Macmon extends View {
+  init(_props, cx) {
+    this.sample = null;
+    this.soc = null;
+    this.history = { cpu: [], gpu: [], ram: [] };
+    this.busy = false;
+    this.paused = false;
+    this.sleeping = false;
+    this.intervalMs = 2000;
+    this.lastFetchAt = 0;
+    this.error = null;
+    this.missing = false;
+    this.unsupported = false;
+    this.copiedUntil = 0;
+    this.bin = "macmon";
+    this.panelWidth = DEFAULT_SIDEBAR_WIDTH;
+
+    if (checking()) return;
+
+    const platform = window()?.platform;
+    if (platform && platform !== "macos") {
+      this.unsupported = true;
+      return;
+    }
+
+    this.fetchSample(cx, true);
+    cx.timer.every(1000, (cx) => this.tick(cx));
+  }
+
+  isDetail() {
+    const p = props();
+    return Boolean(p?.detail || p?.overlay);
+  }
+
+  isHiddenInLayout() {
+    const root = layout();
+    return Boolean(findNode(root, "macmon")?.hidden || findNode(root, SIDEBAR_ID)?.hidden);
+  }
+
+  tick(cx) {
+    if (this.missing || this.unsupported || this.paused || this.busy) return;
+    const win = window();
+    if ((win && !win.visible) || (!this.isDetail() && this.isHiddenInLayout())) {
+      this.sleeping = true;
+      return;
+    }
+    if (Date.now() - this.lastFetchAt < this.intervalMs) return;
+    this.fetchSample(cx, false);
+  }
+
+  fetchSample(cx, fastInit) {
+    if (this.busy) return;
+    this.busy = true;
+    cx.spawn(async (cx) => {
+      const needSoc = !this.soc;
+      const intervalArg = fastInit ? "500" : "1000";
+      const args = ["pipe", "-s", "1", "-i", intervalArg];
+      if (needSoc) args.push("--soc-info");
+
+      let res;
+      try {
+        try {
+          res = await exec(this.bin, args, { timeout: 6000 });
+        } catch (err) {
+          if (this.bin === "macmon") {
+            res = await exec(FALLBACK_BIN, args, { timeout: 6000 });
+            this.bin = FALLBACK_BIN;
+          } else {
+            throw err;
+          }
+        }
+
+        if (res.code !== 0) {
+          const msg = (res.stderr || res.stdout || `exit ${res.code}`).trim();
+          throw new Error(msg || `macmon exited with ${res.code}`);
+        }
+
+        const parsed = parseLastJsonLine(res.stdout);
+        if (!parsed) throw new Error("No JSON sample from macmon");
+
+        this.sample = parsed;
+        if (parsed.soc) this.soc = parsed.soc;
+        this.error = null;
+        this.missing = false;
+        this.lastFetchAt = Date.now();
+
+        const cpuPct = clamp(0, 100, (parsed.cpu_active_ratio ?? parsed.cpu_usage_pct ?? 0) * 100);
+        const gpuPct = clamp(0, 100, (parsed.gpu_active_ratio ?? parsed.gpu_usage?.[1] ?? 0) * 100);
+        const ramUsed = parsed.memory?.ram_usage ?? 0;
+        const ramTotal = parsed.memory?.ram_total ?? 1;
+        const ramPct = clamp(0, 100, (ramUsed / ramTotal) * 100);
+
+        this.history = {
+          cpu: pushHistory(this.history.cpu, cpuPct, MAX_HISTORY_DETAIL),
+          gpu: pushHistory(this.history.gpu, gpuPct, MAX_HISTORY_DETAIL),
+          ram: pushHistory(this.history.ram, ramPct, MAX_HISTORY_DETAIL),
+        };
+      } catch (err) {
+        if (isMissingBinaryError(err)) {
+          this.missing = true;
+          this.error = "macmon is not installed";
+        } else {
+          this.missing = false;
+          this.error = String(err?.message ?? err ?? "Failed to run macmon");
+        }
+        this.lastFetchAt = Date.now();
+      } finally {
+        this.busy = false;
+        cx.notify();
+      }
+    });
+  }
+
+  cycleInterval(cx) {
+    if (!this.paused && this.intervalMs === 2000) {
+      this.intervalMs = 5000;
+    } else if (!this.paused && this.intervalMs === 5000) {
+      this.paused = true;
+    } else {
+      this.paused = false;
+      this.intervalMs = 2000;
+      this.lastFetchAt = 0;
+      this.fetchSample(cx, false);
+    }
+    cx.notify();
+  }
+
+  intervalLabel() {
+    if (this.paused) return "⏸";
+    return `${Math.round(this.intervalMs / 1000)}s`;
+  }
+
+  openDetail() {
+    openOverlay({
+      mod: "macmon",
+      kind: "window",
+      key: "macmon-detail",
+      width: 380,
+      height: 390,
+      props: { detail: true },
+    });
+  }
+
+  metrics() {
+    const s = this.sample;
+    if (!s) return null;
+    const cpuPct = clamp(0, 100, (s.cpu_active_ratio ?? s.cpu_usage_pct ?? 0) * 100);
+    const gpuPct = clamp(0, 100, (s.gpu_active_ratio ?? s.gpu_usage?.[1] ?? 0) * 100);
+    const ramUsed = s.memory?.ram_usage ?? 0;
+    const ramTotal = s.memory?.ram_total ?? 1;
+    const ramPct = clamp(0, 100, (ramUsed / ramTotal) * 100);
+    const swapUsed = s.memory?.swap_usage ?? 0;
+    const swapTotal = s.memory?.swap_total ?? 0;
+    const pressurePct = s.memory?.pressure_percent ?? null;
+    const chipW = s.chip_power ?? s.all_power ?? 0;
+    const sysW = s.sys_power ?? 0;
+    const cpuTemp = s.temp?.cpu_temp_avg ?? null;
+    const gpuTemp = s.temp?.gpu_temp_avg ?? null;
+    return { s, cpuPct, gpuPct, ramUsed, ramTotal, ramPct, swapUsed, swapTotal, pressurePct, chipW, sysW, cpuTemp, gpuTemp };
+  }
+
+  actionButton(t, id, label, tip, onClick) {
+    return h_flex()
+      .id(id)
+      .h(20)
+      .px(6)
+      .flex_none()
+      .items_center()
+      .justify_center()
+      .rounded(5)
+      .text_size(11)
+      .text_color(t.dim)
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .cursor_pointer()
+      .tooltip(tip)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click(onClick)
+      .child(label);
+  }
+
+  sparkline(t, values, color, count, barW, maxH) {
+    const slice = values.slice(-count);
+    const padCount = Math.max(0, count - slice.length);
+    const bars = [];
+    for (let i = 0; i < padCount; i++) {
+      bars.push(div().w(barW).h(2).rounded(1).bg(t.hover));
+    }
+    for (let i = 0; i < slice.length; i++) {
+      const pct = slice[i];
+      const h = clamp(2, maxH, Math.round((pct / 100) * maxH));
+      const isLast = i === slice.length - 1;
+      bars.push(
+        div()
+          .w(barW)
+          .h(h)
+          .rounded(1)
+          .bg(color)
+          .when(!isLast, (el) => el.opacity(0.55))
+      );
+    }
+    return h_flex().h(maxH).gap(1).items_end().children(bars);
+  }
+
+  metricRow(t, label, pct, rightText, historyValues, baseColor, trackPx, sparkCount) {
+    const color = pctTone(t, pct, baseColor);
+    const fillPx = pct <= 0 ? 0 : clamp(2, trackPx, Math.round((trackPx * pct) / 100));
+    return v_flex()
+      .gap(3)
+      .child(
+        h_flex()
+          .items_center()
+          .justify_between()
+          .gap(6)
+          .child(
+            h_flex()
+              .items_center()
+              .gap(6)
+              .child(div().w(28).text_size(11.5).font_medium().text_color(t.muted).child(label))
+              .child(this.sparkline(t, historyValues, color, sparkCount, 2, 11))
+          )
+          .child(
+            div()
+              .text_size(11.5)
+              .font_medium()
+              .text_color(color)
+              .child(rightText)
+          )
+      )
+      .child(
+        h_flex()
+          .w(trackPx)
+          .h(4)
+          .rounded(2)
+          .bg(t.hover)
+          .overflow_hidden()
+          .when(fillPx > 0, (el) => el.child(div().w(fillPx).h(4).rounded(2).bg(color)))
+      );
+  }
+
+  renderRail(t, m) {
+    const cpuStr = m ? `${Math.round(m.cpuPct)}%` : "–";
+    const gpuStr = m ? `${Math.round(m.gpuPct)}%` : "–";
+    const ramStr = m ? `${Math.round(m.ramPct)}%` : "–";
+    const wattStr = m ? formatWatts(m.sysW) : "–";
+    const tip = this.unsupported
+      ? "Macmon requires Apple Silicon macOS"
+      : this.missing
+        ? "macmon not installed — run: brew install macmon"
+        : m
+          ? `Macmon · CPU ${cpuStr} · GPU ${gpuStr} · RAM ${ramStr} (${formatGiB(m.ramUsed)}/${formatGiB(m.ramTotal)}) · Sys ${wattStr}`
+          : (this.error ? `Macmon error: ${this.error}` : "Macmon: starting…");
+
+    return v_flex()
+      .id("macmon-root")
+      .size_full()
+      .py(6)
+      .px(4)
+      .items_center()
+      .justify_center()
+      .gap(3)
+      .cursor_pointer()
+      .tooltip(tip)
+      .on_click(() => this.openDetail())
+      .hover((s) => s.bg(t.hover))
+      .child(div().text_size(10).font_semibold().text_color(m ? pctTone(t, m.cpuPct, t.ansi4) : t.dim).child(`C ${cpuStr}`))
+      .child(div().text_size(10).font_semibold().text_color(m ? pctTone(t, m.gpuPct, t.ansi5) : t.dim).child(`G ${gpuStr}`))
+      .child(div().text_size(10).font_semibold().text_color(m ? pctTone(t, m.ramPct, t.ansi2) : t.dim).child(`M ${ramStr}`))
+      .child(div().text_size(10).text_color(t.dim).child(wattStr));
+  }
+
+  toggleShortcutHint() {
+    const binding = keys().find((k) => k.action === "layout.toggle:macmon")?.keys;
+    return formatShortcutHint(binding, window()?.platform === "macos");
+  }
+
+  renderMissing(t) {
+    const copied = Date.now() < this.copiedUntil;
+    return v_flex()
+      .gap(6)
+      .py(4)
+      .child(div().text_size(11.5).text_color(t.muted).child("macmon not installed"))
+      .child(
+        h_flex()
+          .id("macmon-install-cmd")
+          .px(8)
+          .py(5)
+          .rounded(6)
+          .bg(t.hover)
+          .hover((s) => s.bg(t.selected))
+          .cursor_pointer()
+          .tooltip("Click to copy install command")
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => {
+            cx.write_to_clipboard("brew install macmon");
+            this.copiedUntil = Date.now() + 1800;
+            cx.notify();
+          })
+          .child(
+            div()
+              .text_size(11)
+              .text_color(copied ? (t.ansi2 ?? t.accent ?? t.foreground) : t.foreground)
+              .truncate()
+              .child(copied ? "Copied: brew install macmon" : "brew install macmon")
+          )
+      )
+      .child(
+        h_flex()
+          .id("macmon-retry")
+          .h(24)
+          .px(10)
+          .rounded(6)
+          .bg(t.hover)
+          .hover((s) => s.bg(t.selected))
+          .items_center()
+          .justify_center()
+          .cursor_pointer()
+          .text_size(11.5)
+          .text_color(t.foreground)
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => {
+            this.missing = false;
+            this.error = null;
+            this.bin = "macmon";
+            this.lastFetchAt = 0;
+            this.fetchSample(cx, true);
+          })
+          .child("Retry")
+      );
+  }
+
+  renderSidebar(t, width, m) {
+    const trackPx = clamp(100, 420, Math.round(width) - 24);
+    const wattBadge = this.unsupported
+      ? "n/a"
+      : this.missing
+        ? "missing"
+        : m
+          ? formatWatts(m.sysW)
+          : (this.paused ? "paused" : "…");
+    const shortcutHint = this.toggleShortcutHint();
+
+    const header = h_flex()
+      .h(30)
+      .flex_none()
+      .px(8)
+      .mx(8)
+      .mt(2)
+      .items_center()
+      .justify_between()
+      .text_size(11.5)
+      .font_medium()
+      .text_color(t.dim)
+      .child(
+        h_flex()
+          .id("macmon-title")
+          .gap(6)
+          .items_center()
+          .tooltip(shortcutHint ? `Macmon · Toggle with ${shortcutHint}` : "Macmon")
+          .child("Macmon")
+          .child(div().text_color(t.muted).text_size(11).child(wattBadge))
+      )
+      .child(
+        h_flex()
+          .gap(2)
+          .items_center()
+          .child(
+            this.actionButton(
+              t,
+              "macmon-interval",
+              this.intervalLabel(),
+              this.paused ? "Resume polling (2s)" : `Polling every ${this.intervalMs / 1000}s (click to change)`,
+              (_e, cx) => this.cycleInterval(cx)
+            )
+          )
+          .child(
+            this.actionButton(t, "macmon-popout", "↗", "Open Macmon detail window", () => this.openDetail())
+          )
+      );
+
+    let bodyContent;
+    if (this.unsupported) {
+      bodyContent = [
+        div().py(6).text_size(11.5).text_color(t.dim).child("macmon requires Apple Silicon macOS"),
+      ];
+    } else if (this.missing) {
+      bodyContent = [this.renderMissing(t)];
+    } else if (m) {
+      const cpuPctText = `${Math.round(m.cpuPct)}%`;
+      const gpuPctText = `${Math.round(m.gpuPct)}%`;
+      const ramText = `${formatGiB(m.ramUsed)}/${formatGiB(m.ramTotal)} (${Math.round(m.ramPct)}%)`;
+      bodyContent = [
+        this.metricRow(t, "CPU", m.cpuPct, cpuPctText, this.history.cpu, t.ansi4, trackPx, MAX_HISTORY_SIDEBAR),
+        this.metricRow(t, "GPU", m.gpuPct, gpuPctText, this.history.gpu, t.ansi5, trackPx, MAX_HISTORY_SIDEBAR),
+        this.metricRow(t, "RAM", m.ramPct, ramText, this.history.ram, t.ansi2, trackPx, MAX_HISTORY_SIDEBAR),
+        h_flex()
+          .pt(2)
+          .items_center()
+          .justify_between()
+          .text_size(11)
+          .child(
+            div()
+              .text_color(t.dim)
+              .truncate()
+              .child(`SoC ${formatWatts(m.chipW)} · Sys ${formatWatts(m.sysW)}`)
+          )
+          .child(
+            h_flex()
+              .flex_none()
+              .gap(4)
+              .items_center()
+              .child(div().text_color(tempTone(t, m.cpuTemp)).child(formatTemp(m.cpuTemp)))
+              .child(div().text_color(t.dim).child("/"))
+              .child(div().text_color(tempTone(t, m.gpuTemp)).child(formatTemp(m.gpuTemp)))
+          ),
+      ];
+    } else if (this.error) {
+      bodyContent = [
+        v_flex()
+          .gap(6)
+          .py(4)
+          .child(div().text_size(11.5).text_color(t.ansi1 ?? t.blocked).child(this.error))
+          .child(
+            h_flex()
+              .id("macmon-retry")
+              .h(24)
+              .px(10)
+              .rounded(6)
+              .bg(t.hover)
+              .hover((s) => s.bg(t.selected))
+              .items_center()
+              .justify_center()
+              .cursor_pointer()
+              .text_size(11.5)
+              .text_color(t.foreground)
+              .on_click((_e, cx) => {
+                this.lastFetchAt = 0;
+                this.fetchSample(cx, true);
+              })
+              .child("Retry")
+          ),
+      ];
+    } else {
+      bodyContent = [
+        div().py(6).text_size(11.5).text_color(t.dim).child("Starting macmon…"),
+      ];
+    }
+
+    return v_flex()
+      .id("macmon-root")
+      .size_full()
+      .min_h(0)
+      .on_size_change((size, cx) => {
+        const zoom = settings().zoom || 1;
+        const w = Math.round(size.width / zoom);
+        if (Math.abs(w - this.panelWidth) >= 2) {
+          this.panelWidth = w;
+          cx.notify();
+        }
+      })
+      .child(header)
+      .child(
+        v_flex()
+          .id("macmon-body")
+          .flex_1()
+          .min_h(0)
+          .px(12)
+          .pb(8)
+          .gap(7)
+          .overflow_y_scrollbar()
+          .mode("hover")
+          .children(bodyContent)
+      );
+  }
+
+  detailChip(t, label, value, color) {
+    return v_flex()
+      .flex_1()
+      .min_w(0)
+      .p(8)
+      .rounded(7)
+      .bg(t.surface ?? t.hover)
+      .gap(2)
+      .child(div().text_size(10.5).text_color(t.dim).child(label))
+      .child(div().text_size(12.5).font_semibold().text_color(color ?? t.foreground).truncate().child(value));
+  }
+
+  renderDetail(t, m, overlayId) {
+    const soc = this.soc ?? m?.s?.soc;
+    const chipLabel = soc?.chip_name
+      ? `${soc.chip_name}${soc.memory_gb ? ` · ${soc.memory_gb}GB` : ""}`
+      : "Macmon";
+
+    const topBar = h_flex()
+      .h(36)
+      .flex_none()
+      .px(12)
+      .items_center()
+      .justify_between()
+      .border_b(1)
+      .border_color(t.border)
+      .child(div().text_size(12.5).font_semibold().text_color(t.foreground).child(chipLabel))
+      .child(
+        h_flex()
+          .gap(4)
+          .items_center()
+          .child(
+            this.actionButton(
+              t,
+              "macmon-detail-interval",
+              this.intervalLabel(),
+              "Cycle polling interval / pause",
+              (_e, cx) => this.cycleInterval(cx)
+            )
+          )
+          .when(Boolean(overlayId), (el) =>
+            el.child(
+              this.actionButton(t, "macmon-detail-close", "×", "Close", () => closeOverlay(overlayId))
+            )
+          )
+      );
+
+    let body = [];
+    if (this.unsupported) {
+      body = [div().text_size(12).text_color(t.dim).child("macmon requires Apple Silicon macOS")];
+    } else if (this.missing) {
+      body = [this.renderMissing(t)];
+    } else if (m) {
+      const s = m.s;
+      const trackPx = 348;
+      const tiers = s.cpu_tiers ?? [];
+      const tierText = tiers.length
+        ? tiers
+            .map((tier) => {
+              const count = tier.cores?.length ?? "";
+              const pct = Math.round((tier.active_ratio ?? 0) * 100);
+              return `${tier.label}${count} ${pct}% @ ${tier.freq_mhz} MHz`;
+            })
+            .join("  ·  ")
+        : `E ${Math.round((s.ecpu_active_ratio ?? 0) * 100)}% @ ${s.ecpu_freq_mhz ?? "–"} MHz · P ${Math.round((s.pcpu_active_ratio ?? 0) * 100)}% @ ${s.pcpu_freq_mhz ?? "–"} MHz`;
+
+      const gpuFreq = s.gpu_freq_mhz ?? s.gpu_usage?.[0] ?? "–";
+      const gpuCores = soc?.gpu_cores ? `${soc.gpu_cores} cores · ` : "";
+      const swapLine = m.swapTotal > 0 ? ` · Swap ${formatGiB(m.swapUsed)}/${formatGiB(m.swapTotal)}` : "";
+      const pressureLine = m.pressurePct !== null ? ` · Pressure ${m.pressurePct}%` : "";
+      const fansText = Array.isArray(s.fans) && s.fans.length
+        ? s.fans.map((f) => `${f.rpm} rpm`).join(" / ")
+        : "–";
+      const batteryText = typeof s.battery_percent === "number"
+        ? `${s.battery_percent}%${s.battery_charging ? " ⚡" : s.battery_plugged ? " (AC)" : ""}`
+        : "–";
+
+      body = [
+        this.metricRow(t, "CPU", m.cpuPct, `${Math.round(m.cpuPct)}%`, this.history.cpu, t.ansi4, trackPx, MAX_HISTORY_DETAIL),
+        div().text_size(11).text_color(t.dim).child(tierText),
+        this.metricRow(t, "GPU", m.gpuPct, `${Math.round(m.gpuPct)}%`, this.history.gpu, t.ansi5, trackPx, MAX_HISTORY_DETAIL),
+        div().text_size(11).text_color(t.dim).child(`${gpuCores}${gpuFreq} MHz · ${formatWatts(s.gpu_power)}`),
+        this.metricRow(
+          t,
+          "RAM",
+          m.ramPct,
+          `${formatGiB(m.ramUsed)} / ${formatGiB(m.ramTotal)} (${Math.round(m.ramPct)}%)`,
+          this.history.ram,
+          t.ansi2,
+          trackPx,
+          MAX_HISTORY_DETAIL
+        ),
+        div().text_size(11).text_color(t.dim).child(`RAM ${formatWatts(s.ram_power)}${swapLine}${pressureLine}`),
+        h_flex()
+          .gap(8)
+          .pt(4)
+          .child(this.detailChip(t, "SoC Power", formatWatts(m.chipW), t.foreground))
+          .child(this.detailChip(t, "System Power", formatWatts(m.sysW), t.foreground))
+          .child(this.detailChip(t, "CPU / GPU Temp", `${formatTemp(m.cpuTemp)} / ${formatTemp(m.gpuTemp)}`, tempTone(t, Math.max(m.cpuTemp ?? 0, m.gpuTemp ?? 0)))),
+        h_flex()
+          .gap(8)
+          .child(this.detailChip(t, "CPU / ANE", `${formatWatts(s.cpu_power)} / ${formatWatts(s.ane_power)}`, t.muted))
+          .child(this.detailChip(t, "Fans", fansText, t.muted))
+          .child(this.detailChip(t, "Battery", batteryText, t.muted)),
+      ];
+    } else if (this.error) {
+      body = [div().text_size(12).text_color(t.ansi1 ?? t.blocked).child(this.error)];
+    } else {
+      body = [div().text_size(12).text_color(t.dim).child("Starting macmon…")];
+    }
+
+    return v_flex()
+      .id("macmon-detail-root")
+      .size_full()
+      .bg(t.popover ?? t.chrome ?? t.surface)
+      .child(topBar)
+      .child(
+        v_flex()
+          .id("macmon-detail-body")
+          .flex_1()
+          .min_h(0)
+          .p(14)
+          .gap(8)
+          .overflow_y_scrollbar()
+          .mode("hover")
+          .children(body)
+      );
+  }
+
+  render() {
+    const t = theme();
+    const p = props();
+    const win = window();
+    if (this.sleeping && (!win || win.visible) && (this.isDetail() || !this.isHiddenInLayout())) {
+      this.sleeping = false;
+      this.lastFetchAt = 0;
+    }
+
+    const m = this.metrics();
+    if (p?.detail || p?.overlay) {
+      return this.renderDetail(t, m, p?.overlay ?? null);
+    }
+
+    const sidebarNode = findNode(layout(), SIDEBAR_ID);
+    const layoutWidth = sidebarNode?.size?.px;
+    const width = typeof layoutWidth === "number" ? layoutWidth : this.panelWidth;
+    if (width < EXPANDED_THRESHOLD) {
+      return this.renderRail(t, m);
+    }
+    return this.renderSidebar(t, width, m);
+  }
+}

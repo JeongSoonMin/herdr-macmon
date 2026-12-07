@@ -1,0 +1,65 @@
+# herdr-macmon
+
+Apple Silicon system monitor sidebar mod for [Herdr](https://herdr.dev), powered by [`macmon`](https://github.com/vladkens/macmon) (MIT License).
+
+Displays live **CPU, GPU, RAM** (with mini sparklines and progress bars), **SoC / System power (W)**, and **CPU / GPU temperatures** at the bottom of the Herdr sidebar regardless of which Space is active, plus a floating detail window (`↗`) and collapsed rail mode support.
+
+![Macmon](preview.png)
+
+## Prerequisites
+
+- Apple Silicon Mac (macOS)
+- [`macmon`](https://github.com/vladkens/macmon) installed locally:
+
+```sh
+brew install macmon
+```
+
+## Quick Install (via Herdr Agent)
+
+Ask your agent inside Herdr:
+
+> Read `~/.config/herdr-app/AGENTS.md`, then install `https://github.com/JeongSoonMin/herdr-macmon` using its `RECIPE.md`.
+
+## Manual Installation
+
+1. Copy `mods/macmon/` into `~/.config/herdr-app/mods/macmon/`.
+2. Clone your preferred layout (do not edit the shipped `main.json` directly, as Herdr overwrites shipped files on start):
+   ```sh
+   herdr-app do layout.clone '{"name":"main","as":"herdr-macmon"}'
+   ```
+3. In `~/.config/herdr-app/layouts/herdr-macmon.json`, append the `macmon` block inside `sidebar-lists` (`children`) right after `agents`:
+   ```json
+   {
+     "id": "macmon",
+     "type": "block",
+     "content": {
+       "mod": "macmon"
+     },
+     "size": {
+       "px": 196
+     },
+     "min": 84,
+     "max": 360
+   }
+   ```
+4. Merge `keys.json` into `~/.config/herdr-app/keys.json` to bind `Cmd+Shift+M` to toggle the panel:
+   ```json
+   "cmd-shift-m": "layout.toggle:macmon"
+   ```
+5. Verify:
+   ```sh
+   herdr-app check ~/.config/herdr-app/mods/macmon
+   ```
+
+## Features
+
+- **Space-independent sidebar widget** (`Spaces` → `Agents` → `Macmon`) with resizable top divider
+- **Toggle shortcut (`Cmd+Shift+M`)** & automatic polling pause when hidden
+- **Click-to-copy install prompt** when `macmon` is not installed
+- **Polling interval toggle** (`2s` → `5s` → `⏸`) & **Detail floating window** (`↗` or palette `Open Macmon detail window`)
+
+## Credits & License
+
+- Metrics are read from [`vladkens/macmon`](https://github.com/vladkens/macmon) (MIT License) via `macmon pipe`.
+- Licensed under the [MIT License](LICENSE).

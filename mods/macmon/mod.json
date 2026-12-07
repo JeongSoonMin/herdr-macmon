@@ -1,0 +1,17 @@
+{
+  "place": "none",
+  "palette": [
+    {
+      "title": "Toggle Macmon sidebar",
+      "command": "layout.toggle",
+      "args": { "id": "macmon" },
+      "words": "macmon cpu gpu ram power temp monitor"
+    },
+    {
+      "title": "Open Macmon detail window",
+      "command": "mod.open",
+      "args": { "name": "macmon" },
+      "words": "macmon cpu gpu ram power temp monitor"
+    }
+  ]
+}

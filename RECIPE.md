@@ -1,0 +1,42 @@
+# Macmon
+
+A space-independent Apple Silicon telemetry panel that lives in Herdr's sidebar below Spaces and Agents, showing live CPU, GPU, RAM, power draw, and temperatures from `macmon` alongside an expandable floating detail window.
+
+![Macmon](preview.png)
+
+## What you see
+
+- **Sidebar panel (`196px` tall, `min: 84`, `max: 360`):**
+  - **Header (`30px`):** `Macmon` title + live system wattage badge (`5.0W`, or `missing` / `paused` / `n/a`), with a shortcut tooltip when `layout.toggle:macmon` is bound, and two right-aligned controls: polling interval button (`2s` / `5s` / `⏸`) and pop-out button (`↗`).
+  - **Metric rows (`CPU`, `GPU`, `RAM`):** Label (`28px`), 16-bar mini vertical sparkline (`2px` bars up to `11px` tall), right-aligned percentage (plus `used/total` GiB for RAM), and a `4px` rounded progress bar using theme `ansi4`, `ansi5`, and `ansi2` (shifting to `ansi3` at `>= 75%` and `ansi1` at `>= 90%`).
+  - **Bottom summary row:** `SoC <W> · Sys <W>` on the left, and `<CPU°> / <GPU°>` average temperatures on the right (warming to `ansi3` at `>= 75°C` and `ansi1` at `>= 90°C`).
+- **Collapsed rail (`sidebar` width `< 160px`):** Centered vertical stack (`C 20%`, `G 11%`, `M 44%`, `5.0W`) with full stats in the hover tooltip; clicking opens the detail window.
+- **Floating detail window (`380×390px`):** Displays SoC chip name & memory size in the draggable title bar, 24-sample sparklines, E/P CPU tier frequencies and active ratios, GPU core count and frequency, RAM + swap + memory pressure, and 6 summary chips (`SoC Power`, `System Power`, `CPU / GPU Temp`, `CPU / ANE`, `Fans`, `Battery`).
+- **Missing binary state:** Shows `macmon not installed`, a click-to-copy `brew install macmon` pill, and a `Retry` button.
+
+## How it behaves
+
+- **Polling & auto-pause:** Runs `macmon pipe -s 1` (`-i 500` on initial sample, then `-i 1000`) every `2s` (or `5s` when toggled). Automatically stops polling when paused (`⏸`), when the Herdr window is hidden (`window().visible === false`), when the `macmon` or `sidebar` node is hidden in the active layout, or when `macmon` is missing / running on non-macOS. Resumes immediately on becoming visible again.
+- **Toggling:** Pressing `Cmd+Shift+M` (from `keys.json`) or running `Toggle Macmon sidebar` in the command palette (`Cmd+Shift+P`) toggles the `macmon` block via `layout.toggle:macmon`.
+- **Pop-out window:** Clicking `↗` or running `Open Macmon detail window` opens the floating `macmon-detail` window via `openOverlay`.
+
+## Built from
+
+- `mods/macmon/mod.json` (`place: "none"`, command palette actions `layout.toggle` for `id: "macmon"` and `mod.open` for `name: "macmon"`).
+- `mods/macmon/main.js` exporting `class Macmon extends View` using `gpui-kit` (`View`, `div`), `gpui-base` (`h_flex`, `v_flex`), and `herdr` (`checking`, `closeOverlay`, `exec`, `keys`, `layout`, `openOverlay`, `props`, `settings`, `theme`, `window`).
+- External CLI dependency: [`vladkens/macmon`](https://github.com/vladkens/macmon) (MIT License), installed separately via `brew install macmon` (resolves `macmon` on `PATH` or falls back to `/opt/homebrew/bin/macmon`).
+- Layout placement: clone the shipped `main` layout (`herdr-app do layout.clone '{"name":"main","as":"herdr-macmon"}'`) and append `{ "id": "macmon", "type": "block", "content": { "mod": "macmon" }, "size": { "px": 196 }, "min": 84, "max": 360 }` to `sidebar-lists.children` right after `agents`.
+- `keys.json`: `"global": { "cmd-shift-m": "layout.toggle:macmon" }`.
+
+## Watch out
+
+- Requires Apple Silicon macOS and the `macmon` CLI (`brew install macmon`). On non-macOS platforms, the panel displays `macmon requires Apple Silicon macOS` and does not spawn processes.
+- Never edit the shipped `layouts/main.json` directly (Herdr overwrites shipped layouts on start); always clone `main` first before adding the `macmon` block.
+- `checking()` is guarded in `init()` so `herdr-app check` does not spawn `macmon` or start timers.
+
+## Done when
+
+- `herdr-app check ~/.config/herdr-app/mods/macmon` exits `0`.
+- `herdr-app status` reports no errors and `layout.error` / `keys.error` do not exist.
+- Switching Spaces keeps the `Macmon` panel visible at the bottom of the sidebar with live CPU, GPU, RAM, wattage, and temperature updates.
+- Pressing `Cmd+Shift+M` (or running `herdr-app do layout.toggle '{"id":"macmon"}'`) hides and restores the `Macmon` sidebar block cleanly.
