@@ -26,13 +26,13 @@ A space-independent Apple Silicon telemetry panel that lives in Herdr's sidebar 
 - `mods/macmon/mod.json` (`place: "none"`, `"overlay": { "width": 440, "height": 640 }`, command palette actions `layout.toggle` for `id: "macmon"` and `mod.open` for `name: "macmon"`).
 - `mods/macmon/main.js` exporting `class Macmon extends View` using `gpui-kit` (`View`, `div`), `gpui-base` (`h_flex`, `v_flex`), and `herdr` (`checking`, `closeOverlay`, `exec`, `keys`, `layout`, `openOverlay`, `props`, `settings`, `theme`, `window`).
 - External CLI dependency: [`vladkens/macmon`](https://github.com/vladkens/macmon) (MIT License), installed separately via `brew install macmon` (resolves `macmon` on `PATH` or falls back to `/opt/homebrew/bin/macmon`).
-- Layout placement: clone the shipped `main` layout (`herdr-app do layout.clone '{"name":"main","as":"herdr-macmon"}'`) and append `{ "id": "macmon", "type": "block", "content": { "mod": "macmon" }, "size": { "px": 196 }, "min": 84, "max": 360 }` to `sidebar-lists.children` right after `agents`.
+- Layout placement: check the user's active layout (`herdr-app status` or `shared.json`'s `layout`), and append `{ "id": "macmon", "type": "block", "content": { "mod": "macmon" }, "size": { "px": 196 }, "min": 84, "max": 360 }` to `sidebar-lists.children` right after `agents` in that personal layout. Only if the active layout is a shipped read-only layout (such as `main`), clone it first (`herdr-app do layout.clone '{"name":"main","as":"my-layout"}'`) before editing so other installed mods are not lost.
 - `keys.json`: `"global": { "cmd-shift-m": "layout.toggle:macmon" }`.
 
 ## Watch out
 
 - Requires Apple Silicon macOS and the `macmon` CLI (`brew install macmon`). On non-macOS platforms, the panel displays `macmon requires Apple Silicon macOS` and does not spawn processes.
-- Never edit the shipped `layouts/main.json` directly (Herdr overwrites shipped layouts on start); always clone `main` first before adding the `macmon` block.
+- Never edit shipped layouts like `layouts/main.json` directly (Herdr overwrites shipped layouts on start). When the user already has a personal layout, edit it in place rather than cloning `main` into a new layout (which would switch away from their other mods).
 - `checking()` is guarded in `init()` so `herdr-app check` does not spawn `macmon`, write `localStorage`, or start timers.
 
 ## Done when

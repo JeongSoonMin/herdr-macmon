@@ -24,11 +24,11 @@ Ask your agent inside Herdr:
 ## Manual Installation
 
 1. Copy `mods/macmon/` into `~/.config/herdr-app/mods/macmon/`.
-2. Clone your preferred layout (do not edit the shipped `main.json` directly, as Herdr overwrites shipped files on start):
+2. Check which layout is currently active (`herdr-app status`). If you already use a personal layout (e.g., one with other installed mods), keep using it and edit it directly in Step 3. Only if you are on a shipped read-only layout (`main`, `terminals`, `win98`), clone it once first (Herdr overwrites shipped layouts on start):
    ```sh
-   herdr-app do layout.clone '{"name":"main","as":"herdr-macmon"}'
+   herdr-app do layout.clone '{"name":"main","as":"my-layout"}'
    ```
-3. In `~/.config/herdr-app/layouts/herdr-macmon.json`, append the `macmon` block inside `sidebar-lists` (`children`) right after `agents`:
+3. In your active personal layout file (`~/.config/herdr-app/layouts/<your-layout>.json`), append the `macmon` block inside `sidebar-lists` (`children`) right after `agents`:
    ```json
    {
      "id": "macmon",
