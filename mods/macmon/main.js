@@ -50,23 +50,141 @@ function formatRss(kb) {
   return `${Math.round(kb)}K`;
 }
 
-function parseProcesses(stdout, limit = 10) {
-  if (!stdout) return [];
-  const list = [];
+function parseMemToKb(str) {
+  if (!str) return 0;
+  const m = /^([\d.]+)\s*([BKMGT])?[+-]?$/i.exec(String(str).trim());
+  if (!m) return 0;
+  const val = Number(m[1]);
+  if (!Number.isFinite(val) || val < 0) return 0;
+  const unit = (m[2] ?? "B").toUpperCase();
+  const mult = { B: 1 / 1024, K: 1, M: 1024, G: 1048576, T: 1073741824 }[unit] ?? 0;
+  return Math.round(val * mult);
+}
+
+function parseTopMem(stdout) {
+  const map = new Map();
+  if (!stdout) return map;
+  let inTable = false;
   for (const rawLine of stdout.split(/\r?\n/)) {
+    if (!inTable) {
+      if (/^\s*PID\s+MEM\b/.test(rawLine)) inTable = true;
+      continue;
+    }
+    const m = /^\s*(\d+)\s+([^\s]+)/.exec(rawLine);
+    if (!m) continue;
+    const pid = Number(m[1]);
+    const kb = parseMemToKb(m[2]);
+    if (pid > 0 && kb > 0) map.set(pid, kb);
+  }
+  return map;
+}
+
+function parseIoregGpuTime(stdout) {
+  const map = new Map();
+  if (!stdout) return map;
+  let blockPid = null;
+  let blockNs = 0;
+  const flush = () => {
+    if (blockPid !== null && blockNs > 0) {
+      map.set(blockPid, (map.get(blockPid) ?? 0) + blockNs);
+    }
+    blockPid = null;
+    blockNs = 0;
+  };
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    if (rawLine.includes("+-o ")) {
+      flush();
+      continue;
+    }
+    const pidMatch = /"IOUserClientCreator"\s*=\s*"pid\s+(\d+)/.exec(rawLine);
+    if (pidMatch) {
+      blockPid = Number(pidMatch[1]);
+      continue;
+    }
+    if (rawLine.includes('"AppUsage"')) {
+      const re = /"accumulatedGPUTime"\s*=\s*(\d+)/g;
+      let m;
+      while ((m = re.exec(rawLine)) !== null) {
+        blockNs += Number(m[1]);
+      }
+    }
+  }
+  flush();
+  return map;
+}
+
+function parseAllProcesses(psStdout, topMemMap = null) {
+  if (!psStdout) return [];
+  const list = [];
+  for (const rawLine of psStdout.split(/\r?\n/)) {
     const m = /^\s*(\d+)\s+([\d.]+)\s+(\d+)\s+(.+)$/.exec(rawLine);
     if (!m) continue;
     const name = m[4].trim();
-    if (!name || name === "ps") continue;
-    list.push({
-      pid: Number(m[1]),
-      cpu: Number(m[2]),
-      rssKb: Number(m[3]),
-      name,
-    });
-    if (list.length >= limit) break;
+    if (!name || name === "ps" || name === "top" || name === "ioreg") continue;
+    const pid = Number(m[1]);
+    const cpu = Number(m[2]);
+    const rssKb = Number(m[3]);
+    const memKb = topMemMap?.get(pid) ?? rssKb;
+    list.push({ pid, cpu, memKb, name });
   }
   return list;
+}
+
+function attachProcessPower(list, sample, soc) {
+  const cpuPower = typeof sample?.cpu_power === "number" && Number.isFinite(sample.cpu_power) ? Math.max(0, sample.cpu_power) : null;
+  const gpuPower = typeof sample?.gpu_power === "number" && Number.isFinite(sample.gpu_power) ? Math.max(0, sample.gpu_power) : null;
+  if (cpuPower === null && gpuPower === null) {
+    return list.map((p) => ({ ...p, powerW: null }));
+  }
+
+  let totalProcCpu = 0;
+  let totalProcGpu = 0;
+  for (const p of list) {
+    if (p.cpu > 0) totalProcCpu += p.cpu;
+    if (p.gpu !== null && p.gpu > 0) totalProcGpu += p.gpu;
+  }
+
+  const tiers = Array.isArray(sample?.cpu_tiers) ? sample.cpu_tiers : [];
+  const totalCores = tiers.length
+    ? tiers.reduce((sum, t) => sum + (t.cores?.length ?? 0), 0)
+    : (soc?.ecpu_cores ?? 0) + (soc?.pcpu_cores ?? 0);
+  const chipCpuPctSum = (sample?.cpu_active_ratio ?? sample?.cpu_usage_pct ?? 0) * 100 * Math.max(1, totalCores || 1);
+  const chipGpuPct = (sample?.gpu_active_ratio ?? sample?.gpu_usage?.[1] ?? 0) * 100;
+
+  const cpuDenom = Math.max(totalProcCpu, chipCpuPctSum, 1);
+  const gpuDenom = Math.max(totalProcGpu, chipGpuPct, 1);
+
+  return list.map((p) => {
+    const cW = cpuPower !== null && p.cpu > 0 ? cpuPower * (p.cpu / cpuDenom) : 0;
+    const gW = gpuPower !== null && p.gpu !== null && p.gpu > 0 ? gpuPower * (p.gpu / gpuDenom) : 0;
+    return { ...p, powerW: cW + gW };
+  });
+}
+
+function sortProcesses(list, sortMode = "mem", limit = 10) {
+  const sorted = list.slice().sort((a, b) => {
+    if (sortMode === "cpu") return (b.cpu - a.cpu) || (b.memKb - a.memKb) || (a.pid - b.pid);
+    if (sortMode === "gpu") return ((b.gpu ?? -1) - (a.gpu ?? -1)) || (b.memKb - a.memKb) || (a.pid - b.pid);
+    if (sortMode === "pwr") return ((b.powerW ?? -1) - (a.powerW ?? -1)) || (b.memKb - a.memKb) || (a.pid - b.pid);
+    return (b.memKb - a.memKb) || (b.cpu - a.cpu) || (a.pid - b.pid);
+  });
+  return sorted.slice(0, limit);
+}
+
+async function collectAllProcesses() {
+  const [psRes, topRes, ioregRes] = await Promise.all([
+    exec("ps", ["-Aco", "pid=,%cpu=,rss=,comm="], { timeout: 3000 }).catch(() => null),
+    exec("top", ["-l", "1", "-stats", "pid,mem"], { timeout: 3000 }).catch(() => null),
+    exec("ioreg", ["-r", "-c", "IOGPU", "-l", "-w", "0"], { timeout: 3000 }).catch(() => null),
+  ]);
+  if (!psRes || psRes.code !== 0) return null;
+  const topMemMap = topRes && topRes.code === 0 ? parseTopMem(topRes.stdout) : null;
+  const gpuNsMap = ioregRes && ioregRes.code === 0 ? parseIoregGpuTime(ioregRes.stdout) : null;
+  return {
+    list: parseAllProcesses(psRes.stdout, topMemMap),
+    gpuNsMap,
+    sampledAt: Date.now(),
+  };
 }
 
 function procCpuTone(t, cpu) {
@@ -76,9 +194,30 @@ function procCpuTone(t, cpu) {
   return t.muted ?? t.dim;
 }
 
-function procMemTone(t, rssKb) {
-  if (rssKb >= 4 * 1048576) return t.ansi1 ?? t.blocked ?? t.foreground;
-  if (rssKb >= 2 * 1048576) return t.ansi3 ?? t.done ?? t.foreground;
+function procGpuTone(t, gpu) {
+  if (gpu === null) return t.dim;
+  if (gpu >= 70) return t.ansi1 ?? t.blocked ?? t.foreground;
+  if (gpu >= 25) return t.ansi3 ?? t.done ?? t.foreground;
+  if (gpu >= 3) return t.ansi5 ?? t.foreground;
+  return t.muted ?? t.dim;
+}
+
+function procPowerTone(t, w) {
+  if (w === null) return t.dim;
+  if (w >= 10) return t.ansi1 ?? t.blocked ?? t.foreground;
+  if (w >= 3) return t.ansi3 ?? t.done ?? t.foreground;
+  if (w >= 0.5) return t.foreground;
+  return t.muted ?? t.dim;
+}
+
+function formatProcPower(w) {
+  if (typeof w !== "number" || !Number.isFinite(w)) return "–";
+  return `${w.toFixed(1)}W`;
+}
+
+function procMemTone(t, memKb) {
+  if (memKb >= 4 * 1048576) return t.ansi1 ?? t.blocked ?? t.foreground;
+  if (memKb >= 2 * 1048576) return t.ansi3 ?? t.done ?? t.foreground;
   return t.muted ?? t.dim;
 }
 
@@ -158,10 +297,14 @@ export default class Macmon extends View {
     this.copiedUntil = 0;
     this.bin = "macmon";
     this.measuredWidth = null;
-    this.detailWidth = 440;
+    this.detailWidth = 480;
+    this.allProcesses = [];
     this.processes = [];
     this.procSort = "mem";
     this.procBusy = false;
+    this.prevGpuNs = null;
+    this.prevGpuAt = 0;
+    this.lastGpuPct = null;
 
     const p = props();
     const isDetail = Boolean(p?.detail || p?.overlay);
@@ -207,18 +350,48 @@ export default class Macmon extends View {
     cx.timer.every(1000, (cx) => this.tick(cx));
   }
 
+  applyProcessSnapshot(snapshot) {
+    if (!snapshot) return;
+    const { list, gpuNsMap, sampledAt } = snapshot;
+    if (gpuNsMap && gpuNsMap.size > 0) {
+      if (!this.prevGpuNs) {
+        this.prevGpuNs = gpuNsMap;
+        this.prevGpuAt = sampledAt;
+      } else if (sampledAt - this.prevGpuAt >= 300) {
+        const elapsedNs = (sampledAt - this.prevGpuAt) * 1e6;
+        const gpuPctMap = new Map();
+        for (const [pid, currNs] of gpuNsMap.entries()) {
+          if (this.prevGpuNs.has(pid)) {
+            const deltaNs = Math.max(0, currNs - this.prevGpuNs.get(pid));
+            gpuPctMap.set(pid, clamp(0, 100, (deltaNs / elapsedNs) * 100));
+          } else if (currNs <= elapsedNs * 2) {
+            gpuPctMap.set(pid, clamp(0, 100, (currNs / elapsedNs) * 100));
+          }
+        }
+        this.prevGpuNs = gpuNsMap;
+        this.prevGpuAt = sampledAt;
+        this.lastGpuPct = gpuPctMap;
+      }
+    }
+
+    const enriched = list.map((p) => ({
+      ...p,
+      gpu: this.lastGpuPct ? (this.lastGpuPct.get(p.pid) ?? 0) : null,
+    }));
+    const withPower = attachProcessPower(enriched, this.sample, this.soc);
+    this.allProcesses = withPower;
+    this.processes = sortProcesses(withPower, this.procSort, 10);
+  }
+
   fetchProcesses(cx) {
     if (this.procBusy) return;
     this.procBusy = true;
-    const sortFlag = this.procSort === "mem" ? "-m" : "-r";
     cx.spawn(async (cx) => {
       try {
-        const res = await exec("ps", ["-Aco", "pid=,%cpu=,rss=,comm=", sortFlag], { timeout: 3000 });
-        if (res.code === 0) {
-          this.processes = parseProcesses(res.stdout, 10);
-        }
+        const snap = await collectAllProcesses();
+        if (snap) this.applyProcessSnapshot(snap);
       } catch {
-        // Keep previous process list if ps transiently fails.
+        // Keep previous process list if process inspection transiently fails.
       } finally {
         this.procBusy = false;
         cx.notify();
@@ -251,16 +424,13 @@ export default class Macmon extends View {
     if (this.busy) return;
     this.busy = true;
     const includeProcs = this.isDetail();
-    const sortFlag = this.procSort === "mem" ? "-m" : "-r";
     cx.spawn(async (cx) => {
       const needSoc = !this.soc;
       const intervalArg = fastInit ? "500" : "1000";
       const args = ["pipe", "-s", "1", "-i", intervalArg];
       if (needSoc) args.push("--soc-info");
 
-      const psPromise = includeProcs
-        ? exec("ps", ["-Aco", "pid=,%cpu=,rss=,comm=", sortFlag], { timeout: 3000 }).catch(() => null)
-        : null;
+      const procsPromise = includeProcs ? collectAllProcesses().catch(() => null) : null;
 
       let res;
       try {
@@ -272,13 +442,6 @@ export default class Macmon extends View {
             this.bin = FALLBACK_BIN;
           } else {
             throw err;
-          }
-        }
-
-        if (psPromise) {
-          const psRes = await psPromise;
-          if (psRes && psRes.code === 0) {
-            this.processes = parseProcesses(psRes.stdout, 10);
           }
         }
 
@@ -295,6 +458,11 @@ export default class Macmon extends View {
         this.error = null;
         this.missing = false;
         this.lastFetchAt = Date.now();
+
+        if (procsPromise) {
+          const procSnap = await procsPromise;
+          if (procSnap) this.applyProcessSnapshot(procSnap);
+        }
 
         const cpuPct = clamp(0, 100, (parsed.cpu_active_ratio ?? parsed.cpu_usage_pct ?? 0) * 100);
         const gpuPct = clamp(0, 100, (parsed.gpu_active_ratio ?? parsed.gpu_usage?.[1] ?? 0) * 100);
@@ -353,7 +521,7 @@ export default class Macmon extends View {
       mod: "macmon",
       kind: "window",
       key: "macmon-detail",
-      width: 440,
+      width: 480,
       height: 640,
       props: {
         detail: true,
@@ -748,6 +916,9 @@ export default class Macmon extends View {
       .on_click((_e, cx) => {
         if (this.procSort === mode) return;
         this.procSort = mode;
+        if (this.allProcesses.length) {
+          this.processes = sortProcesses(this.allProcesses, this.procSort, 10);
+        }
         this.fetchProcesses(cx);
         cx.notify();
       })
@@ -758,39 +929,50 @@ export default class Macmon extends View {
     const headerRow = h_flex()
       .px(6)
       .pb(2)
-      .gap(8)
+      .gap(6)
       .items_center()
       .text_size(10.5)
       .text_color(t.dim)
-      .child(div().w(44).flex_none().child("PID"))
+      .child(div().w(40).flex_none().child("PID"))
       .child(div().flex_1().min_w(0).child("PROCESS"))
-      .child(h_flex().w(48).flex_none().justify_end().child("CPU"))
-      .child(h_flex().w(52).flex_none().justify_end().child("MEM"));
+      .child(h_flex().w(44).flex_none().justify_end().child("CPU"))
+      .child(h_flex().w(42).flex_none().justify_end().child("GPU"))
+      .child(
+        h_flex()
+          .w(44)
+          .flex_none()
+          .justify_end()
+          .tooltip("Estimated power from CPU% + GPU% share of SoC power")
+          .child("PWR")
+      )
+      .child(h_flex().w(46).flex_none().justify_end().child("MEM"));
 
     const rows = this.processes.length
-      ? this.processes.map((p, idx) =>
-          h_flex()
+      ? this.processes.map((p, idx) => {
+          const gpuText = p.gpu === null ? "–" : `${p.gpu.toFixed(1)}%`;
+          const pwrText = formatProcPower(p.powerW);
+          return h_flex()
             .id(`macmon-proc-${idx}-${p.pid}`)
             .px(6)
             .py(1.5)
-            .gap(8)
+            .gap(6)
             .items_center()
             .rounded(5)
             .hover((s) => s.bg(t.hover))
             .text_size(11.5)
-            .child(div().w(44).flex_none().text_color(t.dim).child(String(p.pid)))
+            .child(div().w(40).flex_none().text_color(t.dim).child(String(p.pid)))
             .child(
               div()
                 .flex_1()
                 .min_w(0)
                 .truncate()
                 .text_color(t.foreground)
-                .tooltip(`${p.name} (PID ${p.pid})`)
+                .tooltip(`${p.name} (PID ${p.pid}) · GPU ${gpuText} · Est. ${pwrText}`)
                 .child(p.name)
             )
             .child(
               h_flex()
-                .w(48)
+                .w(44)
                 .flex_none()
                 .justify_end()
                 .font_medium()
@@ -799,13 +981,30 @@ export default class Macmon extends View {
             )
             .child(
               h_flex()
-                .w(52)
+                .w(42)
                 .flex_none()
                 .justify_end()
-                .text_color(procMemTone(t, p.rssKb))
-                .child(formatRss(p.rssKb))
+                .font_medium()
+                .text_color(procGpuTone(t, p.gpu))
+                .child(gpuText)
             )
-        )
+            .child(
+              h_flex()
+                .w(44)
+                .flex_none()
+                .justify_end()
+                .text_color(procPowerTone(t, p.powerW))
+                .child(pwrText)
+            )
+            .child(
+              h_flex()
+                .w(46)
+                .flex_none()
+                .justify_end()
+                .text_color(procMemTone(t, p.memKb))
+                .child(formatRss(p.memKb))
+            );
+        })
       : [div().px(6).py(4).text_size(11.5).text_color(t.dim).child("Loading processes…")];
 
     return v_flex()
@@ -821,6 +1020,8 @@ export default class Macmon extends View {
               .gap(4)
               .items_center()
               .child(this.sortButton(t, "cpu", "CPU"))
+              .child(this.sortButton(t, "gpu", "GPU"))
+              .child(this.sortButton(t, "pwr", "PWR"))
               .child(this.sortButton(t, "mem", "MEM"))
           )
       )
