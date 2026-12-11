@@ -43,10 +43,11 @@ Ask your agent inside Herdr:
      "max": 360
    }
    ```
-4. Merge `keys.json` into `~/.config/herdr-app/keys.json` to bind `Cmd+Shift+M` to toggle the panel:
+4. *(Optional)* Merge `keys.json` into `~/.config/herdr-app/keys.json` to bind `Cmd+Shift+M` to toggle the panel:
    ```json
    "cmd-shift-m": "layout.toggle:macmon"
    ```
+   The mod registers this shortcut automatically on first launch when `Cmd+Shift+M` is free, and never overwrites an existing binding — so you can skip this step if you prefer to bind the key yourself.
 5. Verify:
    ```sh
    herdr-app check ~/.config/herdr-app/mods/macmon
@@ -55,7 +56,7 @@ Ask your agent inside Herdr:
 ## Features
 
 - **Space-independent sidebar widget** (`Spaces` → `Agents` → `Macmon`) with resizable top divider and responsive width tracking (`on_size_change`)
-- **Toggle shortcut (`Cmd+Shift+M`)** & automatic polling pause when hidden or window invisible
+- **Toggle shortcut (`Cmd+Shift+M`, auto-registered on first launch when the chord is free)** & automatic polling pause when hidden or window invisible
 - **Saved polling preferences** (`2s` → `5s` → `⏸` persisted via `localStorage`)
 - **Detail floating window (`↗`)** with instant snapshot/sparkline handoff, CPU E/P tiers, GPU, Swap/Memory pressure, Display power, Disk R/W, Net In/Out, Fans, Battery, and a live **Top Processes** table (`CPU` / `MEM` sort)
 - **Click-to-copy install prompt** when `macmon` is not installed

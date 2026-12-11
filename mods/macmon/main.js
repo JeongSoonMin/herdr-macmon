@@ -1,6 +1,10 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { checking, closeOverlay, exec, keys, layout, openOverlay, props, settings, theme, window } from "herdr";
+import * as fs from "fs/promises";
+import { appHome, checking, closeOverlay, exec, keys, layout, openOverlay, props, readTextFile, settings, theme, window } from "herdr";
+import { planKeyRegistration } from "./keybind.js";
+
+const shortcutBoundFlag = "macmon.keysRegistered.v1";
 
 const MAX_HISTORY_SIDEBAR = 16;
 const MAX_HISTORY_DETAIL = 24;
@@ -8,6 +12,62 @@ const SIDEBAR_ID = "sidebar";
 const DEFAULT_SIDEBAR_WIDTH = 268;
 const EXPANDED_THRESHOLD = 160;
 const FALLBACK_BIN = "/opt/homebrew/bin/macmon";
+
+// One-time self-registration of the Cmd+Shift+M toggle shortcut so a plain
+// folder-copy install (or an agent that skips the recipe's merge step) still
+// gets a working keybinding. keys.json is applied live, so no restart needed.
+// Never overwrites an existing binding; bails out silently on any problem and
+// retries on the next launch until it succeeds or the chord/action is taken.
+async function writeTextAtomic(filePath, content) {
+  const dir = filePath.slice(0, filePath.lastIndexOf("/"));
+  if (window()?.platform === "windows") {
+    await fs.writeFile(filePath, content);
+    return;
+  }
+  const tmpPath = `${dir}/.tmp-keys-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  await fs.writeFile(tmpPath, content);
+  try {
+    const r = await exec("mv", [tmpPath, filePath], { timeout: 10_000 });
+    if (r.code !== 0) throw new Error(`mv failed with code ${r.code}`);
+  } catch {
+    await fs.writeFile(filePath, content);
+    try { await fs.unlink(tmpPath); } catch {}
+  }
+}
+
+export async function ensureKeyBinding() {
+  try {
+    let flag = null;
+    try { flag = localStorage.getItem(shortcutBoundFlag); } catch {}
+    if (flag === "1") return;
+
+    const home = String(appHome() ?? "").replace(/\/+$/, "");
+    if (!home) return;
+    const keysPath = `${home}/keys.json`;
+
+    let text = null;
+    try { text = await readTextFile(keysPath); } catch { return; }
+    if (text === null || text === undefined) return; // no keys file yet — retry next launch
+
+    let keysObj;
+    try { keysObj = JSON.parse(text); } catch { return; } // corrupt — leave untouched, retry later
+
+    const plan = planKeyRegistration(keysObj);
+    if (plan.status !== "register") {
+      // already-bound / chord-taken are terminal decisions: record and stop.
+      // invalid means an unreadable file — do not set the flag, retry next launch.
+      if (plan.status === "already-bound" || plan.status === "chord-taken") {
+        try { localStorage.setItem(shortcutBoundFlag, "1"); } catch {}
+      }
+      return;
+    }
+
+    await writeTextAtomic(keysPath, `${JSON.stringify(plan.updatedKeys, null, 2)}\n`);
+    try { localStorage.setItem(shortcutBoundFlag, "1"); } catch {}
+  } catch {
+    // Registration must never break the mod; swallow and retry next launch.
+  }
+}
 
 const clamp = (min, max, value) => Math.min(max, Math.max(min, value));
 
@@ -335,6 +395,10 @@ export default class Macmon extends View {
     }
 
     if (checking()) return;
+
+    // One-time shortcut self-registration (see ensureKeyBinding above).
+    // Fire-and-forget: never throws, guarded by a localStorage flag.
+    ensureKeyBinding();
 
     const platform = window()?.platform;
     if (platform && platform !== "macos") {

@@ -24,16 +24,17 @@ A space-independent Apple Silicon telemetry panel that lives in Herdr's sidebar 
 ## Built from
 
 - `mods/macmon/mod.json` (`place: "none"`, `"overlay": { "width": 480, "height": 640 }`, command palette actions `layout.toggle` for `id: "macmon"` and `mod.open` for `name: "macmon"`).
-- `mods/macmon/main.js` exporting `class Macmon extends View` using `gpui-kit` (`View`, `div`), `gpui-base` (`h_flex`, `v_flex`), and `herdr` (`checking`, `closeOverlay`, `exec`, `keys`, `layout`, `openOverlay`, `props`, `settings`, `theme`, `window`).
+- `mods/macmon/main.js` exporting `class Macmon extends View` using `gpui-kit` (`View`, `div`), `gpui-base` (`h_flex`, `v_flex`), and `herdr` (`appHome`, `checking`, `closeOverlay`, `exec`, `keys`, `layout`, `openOverlay`, `props`, `readTextFile`, `settings`, `theme`, `window`), plus `mods/macmon/keybind.js` (pure planning logic for the one-time shortcut self-registration).
 - External CLI dependency: [`vladkens/macmon`](https://github.com/vladkens/macmon) (MIT License), installed separately via `brew install macmon` (resolves `macmon` on `PATH` or falls back to `/opt/homebrew/bin/macmon`).
 - Layout placement: check the user's active layout (`herdr-app status` or `shared.json`'s `layout`), and append `{ "id": "macmon", "type": "block", "content": { "mod": "macmon" }, "size": { "px": 196 }, "min": 84, "max": 360 }` to `sidebar-lists.children` right after `agents` in that personal layout. Only if the active layout is a shipped read-only layout (such as `main`), clone it first (`herdr-app do layout.clone '{"name":"main","as":"my-layout"}'`) before editing so other installed mods are not lost.
-- `keys.json`: `"global": { "cmd-shift-m": "layout.toggle:macmon" }`.
+- `keys.json`: `"global": { "cmd-shift-m": "layout.toggle:macmon" }`. The mod also self-registers this binding on first launch when it is missing (see Watch out), so a plain folder copy gets the shortcut without any manual merge.
 
 ## Watch out
 
 - Requires Apple Silicon macOS and the `macmon` CLI (`brew install macmon`). On non-macOS platforms, the panel displays `macmon requires Apple Silicon macOS` and does not spawn processes.
 - Never edit shipped layouts like `layouts/main.json` directly (Herdr overwrites shipped layouts on start). When the user already has a personal layout, edit it in place rather than cloning `main` into a new layout (which would switch away from their other mods).
-- `checking()` is guarded in `init()` so `herdr-app check` does not spawn `macmon`, write `localStorage`, or start timers.
+- `checking()` is guarded in `init()` so `herdr-app check` does not spawn `macmon`, write `localStorage`, register shortcuts, or start timers.
+- **First-launch shortcut self-registration:** on its first real launch the mod reads `~/.config/herdr-app/keys.json` and — only when `layout.toggle:macmon` is bound nowhere and `cmd-shift-m` is free in every section — adds `"cmd-shift-m": "layout.toggle:macmon"` to `global` with an atomic write (Herdr applies keys live, no restart). It never overwrites or shadows an existing binding: a taken chord or pre-existing action leaves the file untouched. A one-time `localStorage` flag prevents re-registration, so removing the shortcut on purpose sticks. Corrupt/missing/unreadable key files are left alone and retried on the next launch.
 
 ## Done when
 
@@ -41,4 +42,4 @@ A space-independent Apple Silicon telemetry panel that lives in Herdr's sidebar 
 - `herdr-app status` reports no errors and `layout.error` / `keys.error` do not exist.
 - Switching Spaces keeps the `Macmon` panel visible at the bottom of the sidebar with live CPU, GPU, RAM, wattage, and temperature updates.
 - Clicking `↗` opens the detail window pre-populated with sparklines, SoC/Display/Battery power, Disk R/W, Net In/Out, Fans, and the top Processes list with `CPU%`, `GPU%`, estimated `PWR`, `MEM`, and working `CPU` / `GPU` / `PWR` / `MEM` sort toggles.
-- Pressing `Cmd+Shift+M` (or running `herdr-app do layout.toggle '{"id":"macmon"}'`) hides and restores the `Macmon` sidebar block cleanly.
+- Pressing `Cmd+Shift+M` (or running `herdr-app do layout.toggle '{"id":"macmon"}'`) hides and restores the `Macmon` sidebar block cleanly. The binding arrives either from merging the package `keys.json` or automatically on first launch when the chord is free — no manual step required.
