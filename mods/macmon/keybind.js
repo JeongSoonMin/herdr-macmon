@@ -7,12 +7,20 @@ export const MACMON_CHORD = "cmd-shift-m";
 
 function actionMatches(action, target) {
   if (typeof action === "string") return action === target;
-  if (action && typeof action === "object") {
-    try {
-      return JSON.stringify(action).includes(target);
-    } catch {
-      return false;
+  if (action && typeof action === "object" && !Array.isArray(action)) {
+    // Structured form: compare command exactly. A string target may carry an
+    // argument suffix ("layout.toggle:macmon"); the matching object binds the
+    // same command with that value as args.id. Exact comparison only — never
+    // substring matches, so unrelated actions can't shadow this one.
+    const cmd = typeof action.command === "string" ? action.command : "";
+    if (!cmd) return false;
+    if (cmd === target) return true;
+    const sep = target.indexOf(":");
+    if (sep > 0 && cmd === target.slice(0, sep)) {
+      const argId = action.args?.id;
+      return typeof argId === "string" && argId === target.slice(sep + 1);
     }
+    return false;
   }
   return false;
 }

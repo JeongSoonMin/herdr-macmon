@@ -396,15 +396,16 @@ export default class Macmon extends View {
 
     if (checking()) return;
 
-    // One-time shortcut self-registration (see ensureKeyBinding above).
-    // Fire-and-forget: never throws, guarded by a localStorage flag.
-    ensureKeyBinding();
-
     const platform = window()?.platform;
     if (platform && platform !== "macos") {
       this.unsupported = true;
       return;
     }
+
+    // One-time shortcut self-registration (see ensureKeyBinding above).
+    // Fire-and-forget: never throws, guarded by a localStorage flag.
+    // After the platform gate so non-macOS hosts never register keys.
+    ensureKeyBinding();
 
     if (!this.sample && !this.paused) {
       this.fetchSample(cx, true);
@@ -440,7 +441,9 @@ export default class Macmon extends View {
 
     const enriched = list.map((p) => ({
       ...p,
-      gpu: this.lastGpuPct ? (this.lastGpuPct.get(p.pid) ?? 0) : null,
+      // Keep null for unknown per-process GPU so the row renders "–"
+      // (consumers already treat null as unknown: procGpuTone, power math).
+      gpu: this.lastGpuPct ? (this.lastGpuPct.get(p.pid) ?? null) : null,
     }));
     const withPower = attachProcessPower(enriched, this.sample, this.soc);
     this.allProcesses = withPower;
@@ -615,8 +618,10 @@ export default class Macmon extends View {
     const swapUsed = s.memory?.swap_usage ?? 0;
     const swapTotal = s.memory?.swap_total ?? 0;
     const pressurePct = s.memory?.pressure_percent ?? null;
-    const chipW = s.chip_power ?? s.all_power ?? 0;
-    const sysW = s.sys_power ?? 0;
+    // null (not 0) when the field is absent, so formatWatts renders "–"
+    // instead of a misleading "0.0W".
+    const chipW = s.chip_power ?? s.all_power ?? null;
+    const sysW = s.sys_power ?? null;
     const cpuTemp = s.temp?.cpu_temp_avg ?? null;
     const gpuTemp = s.temp?.gpu_temp_avg ?? null;
     return { s, cpuPct, gpuPct, ramUsed, ramTotal, ramPct, swapUsed, swapTotal, pressurePct, chipW, sysW, cpuTemp, gpuTemp };
