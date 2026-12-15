@@ -1,10 +1,32 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import * as fs from "fs/promises";
-import { appHome, checking, closeOverlay, exec, keys, layout, openOverlay, props, readTextFile, settings, theme, window } from "herdr";
+import { appHome, checking, closeOverlay, exec, keys, layout, openOverlay, props, readTextFile, settings, setShared, shared, theme, window } from "herdr";
 import { planKeyRegistration } from "./keybind.js";
 
 const shortcutBoundFlag = "macmon.keysRegistered.v1";
+
+// Cross-view polling-preference channel: cycleInterval() in ANY instance writes
+// [intervalMs, paused] here and every tick adopts from it, so a details-window
+// toggle moves the sidebar within one second — and survives restarts. The array
+// payload keeps the write primitive-shaped on purpose.
+const POLL_RT_KEY = ["macmon", "poll-rt"].join(".");
+const POLL_INTERVALS = [2000, 5000];
+
+function safeSharedRead(key) {
+  try { return shared(key); } catch { return null; }
+}
+
+/** @param {unknown} raw @returns {{intervalMs?: number, paused?: boolean}} */
+function sanitizePollRuntime(raw) {
+  const out = {};
+  if (Array.isArray(raw)) {
+    const iv = Number(raw[0]);
+    if (POLL_INTERVALS.includes(iv)) out.intervalMs = iv;
+    if (typeof raw[1] === "boolean") out.paused = raw[1];
+  }
+  return out;
+}
 
 const MAX_HISTORY_SIDEBAR = 16;
 const MAX_HISTORY_DETAIL = 24;
@@ -369,11 +391,20 @@ export default class Macmon extends View {
     const p = props();
     const isDetail = Boolean(p?.detail || p?.overlay);
     if (!checking() && !isDetail) {
+      // Shared-store runtime first (details-window changes broadcast there),
+      // localStorage fills the gaps as the pre-broadcast backup.
+      const rt = sanitizePollRuntime(safeSharedRead(POLL_RT_KEY));
+      let iv = rt.intervalMs;
+      let pz = rt.paused;
       try {
-        const savedInterval = Number(localStorage.getItem("macmon.intervalMs"));
-        if (savedInterval === 2000 || savedInterval === 5000) this.intervalMs = savedInterval;
-        if (localStorage.getItem("macmon.paused") === "true") this.paused = true;
+        if (iv == null) {
+          const savedInterval = Number(localStorage.getItem("macmon.intervalMs"));
+          if (savedInterval === 2000 || savedInterval === 5000) iv = savedInterval;
+        }
+        if (pz == null && localStorage.getItem("macmon.paused") === "true") pz = true;
       } catch {}
+      if (iv != null) this.intervalMs = iv;
+      if (pz != null) this.paused = pz;
     }
 
     if (p?.snapshot) {
@@ -477,6 +508,9 @@ export default class Macmon extends View {
   }
 
   tick(cx) {
+    // Adopt interval/paused broadcast by another view BEFORE the early returns —
+    // unpausing from the details window must wake the sidebar's poll again.
+    if (this.syncPollRuntime()) cx.notify();
     if (this.missing || this.unsupported || this.paused || this.busy) return;
     const win = window();
     if ((win && !win.visible) || (!this.isDetail() && this.isHiddenInLayout())) {
@@ -558,6 +592,16 @@ export default class Macmon extends View {
     });
   }
 
+  // Adopt polling preferences written by another view (details window). Ticks
+  // run at 1 Hz, so a change lands here within a second of any cycle.
+  syncPollRuntime() {
+    const rt = sanitizePollRuntime(safeSharedRead(POLL_RT_KEY));
+    let changed = false;
+    if (rt.intervalMs != null && rt.intervalMs !== this.intervalMs) { this.intervalMs = rt.intervalMs; changed = true; }
+    if (rt.paused != null && rt.paused !== this.paused) { this.paused = rt.paused; changed = true; }
+    return changed;
+  }
+
   cycleInterval(cx) {
     if (!this.paused && this.intervalMs === 2000) {
       this.intervalMs = 5000;
@@ -569,11 +613,14 @@ export default class Macmon extends View {
       this.lastFetchAt = 0;
       this.fetchSample(cx, false);
     }
-    if (!checking() && !this.isDetail()) {
+    if (!checking()) {
+      // Persist from ANY instance — a details-window toggle used to be dropped —
+      // and broadcast so every mounted view adopts it on its next tick.
       try {
         localStorage.setItem("macmon.intervalMs", String(this.intervalMs));
         localStorage.setItem("macmon.paused", String(this.paused));
       } catch {}
+      try { setShared(POLL_RT_KEY, [this.intervalMs, this.paused]); } catch { /* store unavailable */ }
     }
     cx.notify();
   }

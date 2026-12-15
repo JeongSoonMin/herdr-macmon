@@ -62,3 +62,7 @@ export class View {}
 export function div() { return {}; }
 export function h_flex() { return {}; }
 export function v_flex() { return {}; }
+
+// --- cross-view polling-preference channel (POLL_RT_KEY in main.js) ---------
+export function shared(_key) { return null; }
+export function setShared(_key, _value) {}
