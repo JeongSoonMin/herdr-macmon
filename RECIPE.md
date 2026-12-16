@@ -1,6 +1,6 @@
 # Macmon
 
-A space-independent Apple Silicon telemetry panel that lives in Herdr's sidebar below Spaces and Agents, showing live CPU, GPU, RAM, power draw, and temperatures from `macmon` alongside an expandable floating detail window.
+A live health panel for your Apple Silicon Mac in Herdr's sidebar: CPU, GPU, memory, power draw and temperatures at a glance, on every Space. Click through to a floating detail window for longer history, deeper CPU/GPU detail and the processes using the most power.
 
 ![Macmon](preview.png)
 
