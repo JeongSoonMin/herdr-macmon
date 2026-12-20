@@ -3,6 +3,7 @@ import { h_flex, v_flex } from "gpui-base";
 import * as fs from "fs/promises";
 import { appHome, checking, closeOverlay, exec, keys, layout, openOverlay, props, readTextFile, settings, setShared, shared, theme, window, writeTextFile } from "herdr";
 import { planKeyRegistration } from "./keybind.js";
+import { DETAIL_BEAT_KEY, BEAT_REFRESH_MS, shouldAutoPoll } from "./pollsync.js";
 
 const shortcutBoundFlag = "macmon.keysRegistered.v1";
 
@@ -388,6 +389,7 @@ export default class Macmon extends View {
     this.prevGpuNs = null;
     this.prevGpuAt = 0;
     this.lastGpuPct = null;
+    this.lastBeatAt = 0; // pollsync.js heartbeat throttle
 
     const p = props();
     const isDetail = Boolean(p?.detail || p?.overlay);
@@ -444,6 +446,11 @@ export default class Macmon extends View {
     // Fire-and-forget: never throws, guarded by a localStorage flag.
     // After the platform gate so non-macOS hosts never register keys.
     ensureKeyBinding();
+
+    // pollsync.js: a fresh details window claims poll ownership right away so
+    // the sidebar behind it yields on its next tick instead of doubling every
+    // `macmon pipe` + ps/top/ioreg cycle. No-op under `herdr-app check`.
+    if (isDetail) this.stampDetailBeat(true);
 
     if (!this.sample && !this.paused) {
       this.fetchSample(cx, true);
@@ -521,10 +528,49 @@ export default class Macmon extends View {
     return Boolean(findNode(root, "macmon")?.hidden || findNode(root, SIDEBAR_ID)?.hidden);
   }
 
+  // pollsync.js heartbeat: throttled to BEAT_REFRESH_MS, guarded under
+  // `herdr-app check`. A store failure degrades ownership to last-writer-wins
+  // (the sidebar keeps polling — duplicate sampling beats no sampling).
+  stampDetailBeat(force = false) {
+    if (checking()) return;
+    const now = Date.now();
+    if (!force && now - this.lastBeatAt < BEAT_REFRESH_MS) return;
+    this.lastBeatAt = now;
+    try {
+      setShared(DETAIL_BEAT_KEY, now);
+    } catch {
+      // Shared store unavailable — see above.
+    }
+  }
+
+  close() {
+    // pollsync.js: hand poll ownership back at once when the details window
+    // goes away, so the sidebar resumes on its next tick instead of waiting
+    // out the stale-heartbeat timeout. If close() never runs (crash), the
+    // timeout covers it anyway.
+    if (this.isDetail()) {
+      try { setShared(DETAIL_BEAT_KEY, 0); } catch { /* app quitting */ }
+    }
+  }
+
   tick(cx) {
     // Adopt interval/paused broadcast by another view BEFORE the early returns —
     // unpausing from the details window must wake the sidebar's poll again.
     if (this.syncPollRuntime()) cx.notify();
+    // Single-poller rule (pollsync.js): a live details window owns the
+    // sampling; the sidebar keeps rendering its last snapshot instead of
+    // spawning a second `macmon pipe` (+ ps/top/ioreg) every cycle. The
+    // heartbeat is stamped only while the detail instance can actually poll
+    // (window visible, unpaused) — a hidden or paused detail that kept
+    // stamping would freeze every instance out of sampling.
+    if (this.isDetail()) {
+      if (!this.paused) {
+        const beatWin = window();
+        if (!beatWin || beatWin.visible !== false) this.stampDetailBeat();
+      }
+    } else if (!shouldAutoPoll({ isDetail: false, detailBeatAt: safeSharedRead(DETAIL_BEAT_KEY) })) {
+      return;
+    }
     if (this.missing || this.unsupported || this.paused || this.busy) return;
     const win = window();
     if ((win && !win.visible) || (!this.isDetail() && this.isHiddenInLayout())) {
