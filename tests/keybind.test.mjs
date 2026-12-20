@@ -77,6 +77,25 @@ test("plan: action already bound (object form) → already-bound", () => {
   assert.equal(plan.status, "already-bound");
 });
 
+test("plan: structured {command, args:{id}} binding of the toggle → already-bound", () => {
+  // Exact matching must recognise the object form of the same command+argument
+  // — a serialized-JSON substring match would miss it and register a duplicate.
+  const plan = planKeyRegistration({ global: { "cmd-x": { command: "layout.toggle", args: { id: "macmon" } } } });
+  assert.equal(plan.status, "already-bound");
+});
+
+test("plan: unrelated structured action mentioning the target → register (no false positive)", () => {
+  const plan = planKeyRegistration({ global: { "cmd-x": { command: "send:text", args: { text: "layout.toggle:macmon" } } } });
+  assert.equal(plan.status, "register");
+});
+
+test("plan: structured binding of a different command/arg → register", () => {
+  const plan = planKeyRegistration({ global: { "cmd-x": { command: "layout.toggle", args: { id: "sidebar" } } } });
+  assert.equal(plan.status, "register");
+  const plan2 = planKeyRegistration({ global: { "cmd-x": { command: "mod.open", args: { name: "macmon" } } } });
+  assert.equal(plan2.status, "register");
+});
+
 test("plan: chord taken in global with another action → chord-taken", () => {
   const plan = planKeyRegistration({ global: { [MACMON_CHORD]: "app.palette" } });
   assert.equal(plan.status, "chord-taken");

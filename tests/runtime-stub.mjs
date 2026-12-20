@@ -40,6 +40,24 @@ export async function readTextFile(path) {
   }
 }
 
+// CAS write with the runtime's contract: rejects on a stale snapshot, replaces
+// atomically otherwise; expected=null requires the file to still be absent.
+export async function writeTextFile(path, text, expected) {
+  let current = null;
+  try {
+    current = await fs.readFile(path, "utf8");
+  } catch {
+    current = null;
+  }
+  if (current !== (expected ?? null)) {
+    throw new Error(`stale snapshot: ${path} no longer matches the expected content`);
+  }
+  const tmp = `${path}.tmp-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  await fs.writeFile(tmp, text);
+  await fs.rename(tmp, path);
+  return null;
+}
+
 export function checking() {
   return false;
 }

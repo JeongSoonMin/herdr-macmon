@@ -1,7 +1,7 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import * as fs from "fs/promises";
-import { appHome, checking, closeOverlay, exec, keys, layout, openOverlay, props, readTextFile, settings, setShared, shared, theme, window } from "herdr";
+import { appHome, checking, closeOverlay, exec, keys, layout, openOverlay, props, readTextFile, settings, setShared, shared, theme, window, writeTextFile } from "herdr";
 import { planKeyRegistration } from "./keybind.js";
 
 const shortcutBoundFlag = "macmon.keysRegistered.v1";
@@ -18,7 +18,7 @@ function safeSharedRead(key) {
 }
 
 /** @param {unknown} raw @returns {{intervalMs?: number, paused?: boolean}} */
-function sanitizePollRuntime(raw) {
+export function sanitizePollRuntime(raw) {
   const out = {};
   if (Array.isArray(raw)) {
     const iv = Number(raw[0]);
@@ -40,22 +40,9 @@ const FALLBACK_BIN = "/opt/homebrew/bin/macmon";
 // gets a working keybinding. keys.json is applied live, so no restart needed.
 // Never overwrites an existing binding; bails out silently on any problem and
 // retries on the next launch until it succeeds or the chord/action is taken.
-async function writeTextAtomic(filePath, content) {
-  const dir = filePath.slice(0, filePath.lastIndexOf("/"));
-  if (window()?.platform === "windows") {
-    await fs.writeFile(filePath, content);
-    return;
-  }
-  const tmpPath = `${dir}/.tmp-keys-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  await fs.writeFile(tmpPath, content);
-  try {
-    const r = await exec("mv", [tmpPath, filePath], { timeout: 10_000 });
-    if (r.code !== 0) throw new Error(`mv failed with code ${r.code}`);
-  } catch {
-    await fs.writeFile(filePath, content);
-    try { await fs.unlink(tmpPath); } catch {}
-  }
-}
+// The commit is a CAS (expected = the snapshot read above): a concurrent keys.json
+// edit by the user, modman or another mod makes the write reject instead of being
+// silently clobbered — the flag stays unset and the next launch retries.
 
 export async function ensureKeyBinding() {
   try {
@@ -84,7 +71,7 @@ export async function ensureKeyBinding() {
       return;
     }
 
-    await writeTextAtomic(keysPath, `${JSON.stringify(plan.updatedKeys, null, 2)}\n`);
+    await writeTextFile(keysPath, `${JSON.stringify(plan.updatedKeys, null, 2)}\n`, text);
     try { localStorage.setItem(shortcutBoundFlag, "1"); } catch {}
   } catch {
     // Registration must never break the mod; swallow and retry next launch.
@@ -132,7 +119,7 @@ function formatRss(kb) {
   return `${Math.round(kb)}K`;
 }
 
-function parseMemToKb(str) {
+export function parseMemToKb(str) {
   if (!str) return 0;
   const m = /^([\d.]+)\s*([BKMGT])?[+-]?$/i.exec(String(str).trim());
   if (!m) return 0;
@@ -143,7 +130,7 @@ function parseMemToKb(str) {
   return Math.round(val * mult);
 }
 
-function parseTopMem(stdout) {
+export function parseTopMem(stdout) {
   const map = new Map();
   if (!stdout) return map;
   let inTable = false;
@@ -161,7 +148,7 @@ function parseTopMem(stdout) {
   return map;
 }
 
-function parseIoregGpuTime(stdout) {
+export function parseIoregGpuTime(stdout) {
   const map = new Map();
   if (!stdout) return map;
   let blockPid = null;
@@ -195,7 +182,7 @@ function parseIoregGpuTime(stdout) {
   return map;
 }
 
-function parseAllProcesses(psStdout, topMemMap = null) {
+export function parseAllProcesses(psStdout, topMemMap = null) {
   if (!psStdout) return [];
   const list = [];
   for (const rawLine of psStdout.split(/\r?\n/)) {
@@ -212,7 +199,7 @@ function parseAllProcesses(psStdout, topMemMap = null) {
   return list;
 }
 
-function attachProcessPower(list, sample, soc) {
+export function attachProcessPower(list, sample, soc) {
   const cpuPower = typeof sample?.cpu_power === "number" && Number.isFinite(sample.cpu_power) ? Math.max(0, sample.cpu_power) : null;
   const gpuPower = typeof sample?.gpu_power === "number" && Number.isFinite(sample.gpu_power) ? Math.max(0, sample.gpu_power) : null;
   if (cpuPower === null && gpuPower === null) {
@@ -243,7 +230,7 @@ function attachProcessPower(list, sample, soc) {
   });
 }
 
-function sortProcesses(list, sortMode = "mem", limit = 10) {
+export function sortProcesses(list, sortMode = "mem", limit = 10) {
   const sorted = list.slice().sort((a, b) => {
     if (sortMode === "cpu") return (b.cpu - a.cpu) || (b.memKb - a.memKb) || (a.pid - b.pid);
     if (sortMode === "gpu") return ((b.gpu ?? -1) - (a.gpu ?? -1)) || (b.memKb - a.memKb) || (a.pid - b.pid);
@@ -303,7 +290,7 @@ function procMemTone(t, memKb) {
   return t.muted ?? t.dim;
 }
 
-function parseLastJsonLine(stdout) {
+export function parseLastJsonLine(stdout) {
   if (!stdout) return null;
   const lines = stdout.trim().split(/\r?\n/);
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -331,18 +318,32 @@ function tempTone(t, tempC) {
   return t.muted ?? t.dim;
 }
 
-function pushHistory(list, value, limit) {
+export function pushHistory(list, value, limit) {
   const next = list.length >= limit ? list.slice(list.length - limit + 1) : list.slice();
   next.push(clamp(0, 100, value));
   return next;
 }
 
-function isMissingBinaryError(err) {
+export function isMissingBinaryError(err) {
   const msg = String(err?.message ?? err ?? "");
   return /enoent|no such file|not found|cannot start|command not found|exit 127/i.test(msg);
 }
 
-function formatShortcutHint(raw, mac) {
+// The runtime's reject wording is not a contract, so the regex above is only a
+// fast path: when it misses, probe whether the binary can start at all (a
+// started binary exits 0/1 with --version; an unstartable one rejects). The
+// answer is cached per binary path — at most one probe per launch.
+const binaryProbeCache = new Map();
+function probeBinaryMissing(bin) {
+  if (!binaryProbeCache.has(bin)) {
+    binaryProbeCache.set(bin, exec(bin, ["--version"], { timeout: 5000 })
+      .then(() => false)
+      .catch(() => true));
+  }
+  return binaryProbeCache.get(bin);
+}
+
+export function formatShortcutHint(raw, mac) {
   if (!raw) return "";
   const stroke = String(raw).trim().split(/\s+/)[0];
   if (!stroke) return "";
@@ -390,6 +391,12 @@ export default class Macmon extends View {
 
     const p = props();
     const isDetail = Boolean(p?.detail || p?.overlay);
+    if (isDetail) {
+      // Window-kind overlays don't get the dialog Esc behavior, so the details
+      // window claims the keyboard to close on Esc (renderDetail tracks it).
+      this.handle = cx.focus_handle();
+      this.handle.focus();
+    }
     if (!checking() && !isDetail) {
       // Shared-store runtime first (details-window changes broadcast there),
       // localStorage fills the gaps as the pre-broadcast backup.
@@ -468,6 +475,13 @@ export default class Macmon extends View {
         this.prevGpuAt = sampledAt;
         this.lastGpuPct = gpuPctMap;
       }
+    } else {
+      // ioreg failed or reports no GPU clients this round: the previous
+      // percentages are stale. Drop them (rows render "–") and reset the delta
+      // baseline so the next good round isn't averaged over the whole gap.
+      this.lastGpuPct = null;
+      this.prevGpuNs = null;
+      this.prevGpuAt = null;
     }
 
     const enriched = list.map((p) => ({
@@ -577,7 +591,9 @@ export default class Macmon extends View {
           ram: pushHistory(this.history.ram, ramPct, MAX_HISTORY_DETAIL),
         };
       } catch (err) {
-        if (isMissingBinaryError(err)) {
+        let missing = isMissingBinaryError(err);
+        if (!missing) missing = await probeBinaryMissing(this.bin);
+        if (missing) {
           this.missing = true;
           this.error = "macmon is not installed";
         } else {
@@ -1182,7 +1198,7 @@ export default class Macmon extends View {
           )
           .when(Boolean(overlayId), (el) =>
             el.child(
-              this.actionButton(t, "macmon-detail-close", "×", "Close", () => closeOverlay(overlayId))
+              this.actionButton(t, "macmon-detail-close", "×", "Close", () => { try { closeOverlay(overlayId); } catch { /* already closed */ } })
             )
           )
       );
@@ -1263,6 +1279,15 @@ export default class Macmon extends View {
       .id("macmon-detail-root")
       .size_full()
       .bg(t.popover ?? t.chrome ?? t.surface)
+      .when(Boolean(this.handle), (el) => el.track_focus(this.handle))
+      .on_key_down((e, cx) => {
+        // Esc closes the details window (window-kind overlays get no host-side
+        // Esc); the × button and this handler both tolerate an already-closed id.
+        if (e.key === "escape" && overlayId) {
+          try { closeOverlay(overlayId); } catch { /* already closed */ }
+          cx.stop_propagation();
+        }
+      })
       .on_size_change((size, cx) => {
         const zoom = settings().zoom || 1;
         const w = Math.round(size.width / zoom);

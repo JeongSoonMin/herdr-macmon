@@ -47,7 +47,7 @@ Ask your agent inside Herdr:
    ```json
    "cmd-shift-m": "layout.toggle:macmon"
    ```
-   The mod registers this shortcut automatically on first launch when `Cmd+Shift+M` is free, and never overwrites an existing binding — so you can skip this step if you prefer to bind the key yourself.
+   The mod registers this shortcut automatically on first launch when `Cmd+Shift+M` is free, and never overwrites an existing binding — so you can skip this step if you prefer to bind the key yourself. Note: if an older guide already bound `Cmd+Shift+M` to `mod.open:macmon` (the detail window), the auto-registration skips and the sidebar toggle keeps no shortcut — check the chord first, and rebind it to `layout.toggle:macmon` only if that's what you want.
 5. Verify:
    ```sh
    herdr-app check ~/.config/herdr-app/mods/macmon
