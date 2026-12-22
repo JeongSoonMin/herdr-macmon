@@ -4,7 +4,9 @@ Apple Silicon system monitor sidebar mod for [Herdr](https://herdr.dev), powered
 
 Displays live **CPU, GPU, RAM** (with mini sparklines and progress bars), **SoC / System power (W)**, and **CPU / GPU temperatures** at the bottom of the Herdr sidebar regardless of which Space is active, plus a floating detail window (`↗`) with Disk/Net I/O, Display power, Fans, and Battery info.
 
-![Macmon](preview.png)
+![Macmon intro card](preview.png)
+
+*The image above is the intro card — headline, feature pills and a live screenshot — and the preview the Herdr gallery shows.*
 
 ## Prerequisites
 
