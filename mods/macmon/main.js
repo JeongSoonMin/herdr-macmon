@@ -698,7 +698,7 @@ export default class Macmon extends View {
       kind: "window",
       key: "macmon-detail",
       width: 480,
-      height: 640,
+      height: 680,
       props: {
         detail: true,
         snapshot: {
